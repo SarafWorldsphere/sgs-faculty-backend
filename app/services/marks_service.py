@@ -19,6 +19,7 @@ Two rules shape everything here:
 from datetime import date, datetime
 from decimal import Decimal
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.assessment import Assessment, AssessmentResult
@@ -33,6 +34,10 @@ ACTIVE = "Active"
 
 class RollError(ValueError):
     """A mark was submitted for a student who is not on this class's roll."""
+
+
+class DuplicateAssessmentError(ValueError):
+    """A test of this name already exists for this class, subject and day."""
 
 
 def _roll(db: Session, class_id) -> dict[int, StudentMaster]:
@@ -98,10 +103,62 @@ def next_seq_no(db: Session, class_id, subject, assessment_type) -> int:
     return (highest or 0) + 1
 
 
+def _reject_duplicate(db: Session, teacher: TeacherMaster, class_id, payload) -> None:
+    """
+    Refuse a second test of the same name, for the same class and subject,
+    on the same day.
+
+    The title is free text on Marks Entry, pre-filled with a suggestion most
+    teachers accept, so saving twice produces two tests that are identical on
+    every screen. Numbering (seq_no) tells them apart afterwards; this stops
+    the second one being created at all. Both are wanted — one prevents the
+    mistake, the other survives it.
+
+    Matched case-insensitively on the trimmed title. Strictly, "one character
+    different means a different test", but a teacher who types "Weekly Test"
+    where they typed "weekly test" this morning means the same test, and
+    letting that through is the exact duplicate this is meant to catch.
+
+    Scoped to this teacher. A colleague's test of the same name on a shared
+    class is not this teacher's duplicate, and refusing to save marks because
+    of someone else's row would be both confusing and unfixable from here.
+
+    Same day only. The same weekly test next Monday is a different test —
+    that is what the number is for.
+    """
+    title = (payload.title or "").strip()
+    if not title:
+        return
+
+    clash = (
+        db.query(Assessment)
+        .filter(
+            Assessment.teacher_id == teacher.teacher_id,
+            Assessment.class_id == class_id,
+            Assessment.assessment_date == payload.assessment_date,
+            func.lower(func.btrim(Assessment.title)) == title.lower(),
+            # NULL subject must equal NULL subject: a plain == never matches.
+            func.coalesce(Assessment.subject, "") == (payload.subject or ""),
+        )
+        .first()
+    )
+    if clash is None:
+        return
+
+    when = payload.assessment_date.strftime("%d %b %Y")
+    where = f" for {clash.subject}" if clash.subject else ""
+    raise DuplicateAssessmentError(
+        f'A test called "{clash.title}" already exists{where} on {when}. '
+        "Rename this one, or open the existing test to correct its marks."
+    )
+
+
 def create_assessment_with_marks(
     db: Session, teacher: TeacherMaster, class_id, payload
 ) -> Assessment:
     """Record a test and every student's mark on it, in one transaction."""
+    _reject_duplicate(db, teacher, class_id, payload)
+
     roll = _roll(db, class_id)
 
     strangers = [m.student_id for m in payload.marks if m.student_id not in roll]

@@ -34,22 +34,52 @@ CREATE INDEX IF NOT EXISTS ix_lesson_plans_scope
 -- Only rows where exactly one subject matches are filled: a name matching
 -- two subjects in different classes cannot be resolved without guessing,
 -- and a wrong class here would show a plan to the wrong staff.
-UPDATE teacher_lesson_plans p
-   SET subject_id = m.subject_id,
-       class_id   = m.class_id
-  FROM (
-        SELECT lp.lesson_plan_id,
-               min(s.subject_id) AS subject_id,
-               min(s.class_id)   AS class_id
-          FROM teacher_lesson_plans lp
-          JOIN subject_master s
-            ON lower(btrim(s.subject_name)) =
-               lower(btrim(lp.plan_data::json -> 'header' ->> 'subject'))
-         WHERE lp.subject_id IS NULL
-         GROUP BY lp.lesson_plan_id
-        HAVING count(*) = 1
-       ) AS m
- WHERE p.lesson_plan_id = m.lesson_plan_id;
+--
+-- The join is scoped to the plan's own school explicitly. This runs as
+-- swaispostgres, which is a superuser and so ignores row-level security
+-- even where it is FORCEd — the policies give no protection here. Without
+-- the tenant predicate, a subject name that exists only in the *other*
+-- school matches exactly one row, passes the HAVING, and writes that
+-- school's class_id onto this school's plan.
+--
+-- And one school at a time, because `stamp_tenant` is BEFORE INSERT OR
+-- UPDATE: it reads app.tenant_id and raises when the row it is stamping
+-- belongs to a different school. A single statement spanning both tenants
+-- therefore aborts — correctly, but it aborts. Setting the GUC per school
+-- and restricting the UPDATE to that school makes the stamp a no-op.
+DO $backfill$
+DECLARE
+    t uuid;
+BEGIN
+    FOR t IN SELECT DISTINCT tenant_id
+               FROM teacher_lesson_plans
+              WHERE subject_id IS NULL
+    LOOP
+        -- true = transaction-local, so it does not leak past this migration.
+        PERFORM set_config('app.tenant_id', t::text, true);
+
+        UPDATE teacher_lesson_plans p
+           SET subject_id = m.subject_id,
+               class_id   = m.class_id
+          FROM (
+                SELECT lp.lesson_plan_id,
+                       min(s.subject_id) AS subject_id,
+                       min(s.class_id)   AS class_id
+                  FROM teacher_lesson_plans lp
+                  JOIN subject_master s
+                    ON s.tenant_id = lp.tenant_id
+                   AND lower(btrim(s.subject_name)) =
+                       lower(btrim(lp.plan_data::json -> 'header' ->> 'subject'))
+                 WHERE lp.subject_id IS NULL
+                   AND lp.tenant_id = t
+                 GROUP BY lp.lesson_plan_id
+                HAVING count(*) = 1
+               ) AS m
+         WHERE p.lesson_plan_id = m.lesson_plan_id
+           AND p.tenant_id = t;
+    END LOOP;
+END
+$backfill$;
 
 COMMIT;
 
