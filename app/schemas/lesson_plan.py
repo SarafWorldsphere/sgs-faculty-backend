@@ -50,6 +50,11 @@ class LessonPlanGenerateRequest(BaseModel):
 
 class LessonPlanSaveRequest(BaseModel):
     plan: dict
+    # Which class and subject this plan is for. Optional so the existing
+    # caller keeps working; without them the plan is saved unscoped and
+    # stays visible only to the teacher who wrote it.
+    classId: Optional[int] = None
+    subjectId: Optional[int] = None
 
 
 class LessonPlanCompletionRequest(BaseModel):
@@ -66,6 +71,12 @@ class LessonPlanOut(BaseModel):
     # Full structured plan (parsed from the stored plan_data JSON) so the
     # "View" action can render the whole plan without a second request.
     plan: Optional[dict] = None
+    # False for a colleague's plan. The list now includes plans written by
+    # anyone teaching the same class and subject, and only the author may
+    # edit one or mark it complete — so the screen needs to tell them apart
+    # rather than offering actions that will be refused.
+    is_mine: bool = True
+    author_name: Optional[str] = None
 
     class Config:
         from_attributes = True

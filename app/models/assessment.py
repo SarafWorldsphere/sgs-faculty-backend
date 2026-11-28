@@ -25,6 +25,10 @@ class Assessment(Base):
     teacher_id      = Column(BigInteger, ForeignKey("teacher_master.teacher_id", ondelete="CASCADE"), nullable=False, index=True)
     title           = Column(String(300), nullable=False)
     assessment_type = Column(String(50),  nullable=False, default="test")
+    # The nth assessment of this type for this class and subject this year.
+    # Set once on create and never recalculated — see sql/0014. Null on rows
+    # that predate it, which display as they always did.
+    seq_no          = Column(Integer,     nullable=True)
     subject         = Column(String(150), nullable=True)
     chapter_id      = Column(BigInteger,  nullable=True)
     chapter         = Column(String(255), nullable=True)

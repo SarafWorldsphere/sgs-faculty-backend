@@ -30,6 +30,7 @@ def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
         subject=a.subject,
         chapter=a.chapter,
         assessment_type=a.assessment_type,
+        seq_no=a.seq_no,
         max_marks=float(a.max_marks),
         assessment_date=a.assessment_date,
         total_students=len(a.results),

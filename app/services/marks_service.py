@@ -73,6 +73,31 @@ def _class_label(db: Session, class_id) -> str | None:
     return (cls.class_name if cls and cls.class_name else str(class_id))[:50]
 
 
+def next_seq_no(db: Session, class_id, subject, assessment_type) -> int:
+    """
+    The number this assessment should carry: the nth of its type for this
+    class and subject.
+
+    Read from the highest number already given rather than from a count, so
+    deleting an assessment never hands its number to a later one. Numbers may
+    end up with gaps; that is correct — a test that was set and removed still
+    happened, and the ones after it were already called what they are called.
+
+    Scoped per class and subject because "Weekly Test 3" means the third
+    weekly English test for 6A, not the third in the school.
+    """
+    highest = (
+        db.query(func.max(Assessment.seq_no))
+        .filter(
+            Assessment.class_id == class_id,
+            Assessment.subject == subject,
+            Assessment.assessment_type == assessment_type,
+        )
+        .scalar()
+    )
+    return (highest or 0) + 1
+
+
 def create_assessment_with_marks(
     db: Session, teacher: TeacherMaster, class_id, payload
 ) -> Assessment:
@@ -98,6 +123,7 @@ def create_assessment_with_marks(
         assessment_date=payload.assessment_date,
         max_marks=Decimal(str(payload.max_marks)),
         class_id=class_id,
+        seq_no=next_seq_no(db, class_id, payload.subject, payload.assessment_type),
         class_name=_class_label(db, class_id),
         section=teacher.section_1,
         exam_id=payload.exam_id,
