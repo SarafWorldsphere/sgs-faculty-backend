@@ -2,12 +2,15 @@ import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_teacher
 from app.db.session import get_db
 from app.models.lesson_plan import TeacherLessonPlan
+from app.models.subject import SubjectMaster
 from app.models.teacher import TeacherMaster
+from app.services.teacher_subjects import subject_ids_for
 from app.schemas.lesson_plan import (
     LessonPlanGenerateRequest,
     LessonPlanSaveRequest,
@@ -42,12 +45,51 @@ def list_plans(
     teacher: TeacherMaster = Depends(get_current_teacher),
     db: Session = Depends(get_db),
 ):
+    # Plans this teacher wrote, plus plans anyone wrote for a class and
+    # subject they also teach.
+    #
+    # A plan was readable only by its author, so a teacher covering a
+    # colleague's lesson could not see the plan that already existed for it,
+    # and neither could the class teacher. Reading is shared; writing and
+    # marking complete are not — those still check teacher_id, so nobody can
+    # alter or close someone else's plan.
+    #
+    # A plan with no class or subject recorded stays private to its author,
+    # which is every plan saved before migration 0013.
+    mine = TeacherLessonPlan.teacher_id == teacher.teacher_id
+
+    pairs = {
+        (s.class_id, s.subject_id)
+        for s in db.query(SubjectMaster)
+                   .filter(SubjectMaster.subject_id.in_(subject_ids_for(db, teacher)))
+                   .all()
+        if s.class_id and s.subject_id
+    }
+
+    visible = mine
+    if pairs:
+        shared = or_(*[
+            and_(TeacherLessonPlan.class_id == c, TeacherLessonPlan.subject_id == sub)
+            for c, sub in pairs
+        ])
+        visible = or_(mine, shared)
+
     records = (
         db.query(TeacherLessonPlan)
-        .filter(TeacherLessonPlan.teacher_id == teacher.teacher_id)
+        .filter(visible)
         .order_by(TeacherLessonPlan.created_at.desc())
         .all()
     )
+
+    # One query for the authors, rather than one per plan.
+    author_ids = {r.teacher_id for r in records if r.teacher_id != teacher.teacher_id}
+    author_names = {}
+    if author_ids:
+        author_names = {
+            t.teacher_id: t.full_name
+            for t in db.query(TeacherMaster)
+                       .filter(TeacherMaster.teacher_id.in_(author_ids)).all()
+        }
 
     plans: list[LessonPlanOut] = []
     for record in records:
@@ -63,6 +105,8 @@ def list_plans(
         full.setdefault("duration_minutes", record.duration_minutes)
 
         plans.append(LessonPlanOut(
+            is_mine=(record.teacher_id == teacher.teacher_id),
+            author_name=author_names.get(record.teacher_id),
             lesson_plan_id=record.lesson_plan_id,
             title=record.title,
             chapter_text=record.chapter_text,
@@ -87,6 +131,11 @@ def save_plan(
         chapter_text=plan.get("chapter_text"),
         duration_minutes=plan.get("duration_minutes"),
         plan_data=json.dumps(plan),
+        # Recorded so colleagues teaching the same class and subject can read
+        # the plan. Without them it is saved unscoped and stays private to
+        # the author, which is how every plan behaved before this.
+        class_id=body.classId,
+        subject_id=body.subjectId,
         created_at=datetime.now(timezone.utc),
     )
     db.add(record)

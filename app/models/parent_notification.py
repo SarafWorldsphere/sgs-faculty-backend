@@ -18,7 +18,7 @@ tenant_id is deliberately not declared — the kit's stamp trigger fills it on
 insert and the row-level security policy filters it on read.
 """
 
-from sqlalchemy import Column, BigInteger, Integer, String, Text, DateTime
+from sqlalchemy import Column, BigInteger, Integer, String, Text, DateTime, func
 
 from app.db.session import Base
 
@@ -53,4 +53,8 @@ class ParentNotification(Base):
 
     record_status     = Column(String, nullable=True)
     version_no        = Column(Integer, nullable=True)
-    updated_at        = Column(DateTime, nullable=True)  # stamped by trg_audit_stamp
+    # NOT NULL DEFAULT now() in the database. Mapped as nullable, SQLAlchemy
+    # sent it explicitly as NULL on every insert, which overrides the default
+    # and fails the constraint — every "Inform Parent" ended in a 500. server_default
+    # lets the database fill it and keeps the column out of the INSERT entirely.
+    updated_at        = Column(DateTime, nullable=False, server_default=func.now())
