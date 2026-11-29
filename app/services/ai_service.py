@@ -209,6 +209,61 @@ def _class_section(teacher, db=None) -> str:
     return " ".join(parts)
 
 
+def _chapter_subject(db, chapter_id) -> str | None:
+    """
+    The subject the chosen chapter belongs to.
+
+    The header used to fall back to teacher.subject_name whenever the form
+    did not send a subject, and the lesson planner never sends one — so a
+    teacher whose record says Mathematics got "Mathematics" printed on an
+    English plan, a Hindi plan and a Biology plan alike. The chapter knows
+    its own subject; the teacher's record is about the teacher.
+    """
+    if not chapter_id or db is None:
+        return None
+    try:
+        from app.models.chapter_master import ChapterMaster
+        from app.models.subject import SubjectMaster
+        name = (
+            db.query(SubjectMaster.subject_name)
+            .join(ChapterMaster, ChapterMaster.subject_id == SubjectMaster.subject_id)
+            .filter(ChapterMaster.chapter_id == chapter_id)
+            .scalar()
+        )
+    except Exception:
+        return None
+    return (name or "").strip() or None
+
+
+def _chapter_class(db, chapter_id) -> str | None:
+    """
+    The class the chosen chapter belongs to, as "8th Grade A".
+
+    Same reasoning as _chapter_subject: the header fell back to the
+    teacher's own class, so a teacher whose record says 6th Grade got that
+    printed on a plan written for an 8th Grade chapter. A chapter belongs to
+    a subject, and a subject to a class.
+    """
+    if not chapter_id or db is None:
+        return None
+    try:
+        from app.models.chapter_master import ChapterMaster
+        from app.models.class_master import ClassMaster
+        from app.models.subject import SubjectMaster
+        row = (
+            db.query(ClassMaster.class_name, ClassMaster.section_name)
+            .join(SubjectMaster, SubjectMaster.class_id == ClassMaster.class_id)
+            .join(ChapterMaster, ChapterMaster.subject_id == SubjectMaster.subject_id)
+            .filter(ChapterMaster.chapter_id == chapter_id)
+            .first()
+        )
+    except Exception:
+        return None
+    if row is None:
+        return None
+    return " ".join(p for p in (row[0], row[1]) if p) or None
+
+
 def _parse_lesson_plan(raw_text: str, header: dict, teacher) -> dict:
     """
     Convert the AI service's plain-text lesson plan into the structured dict
@@ -279,8 +334,14 @@ async def generate_lesson_plan(req, teacher, db=None) -> dict:
         "school_name":          req.schoolName or current_school().config.get("schoolName", ""),
         "teacher_name":         teacher.full_name or "",
         "designation":          req.designation or teacher.role or "Teacher",
-        "class_section":        req.classSection or _class_section(teacher, db),
-        "subject":              req.subject or teacher.subject_name or "",
+        "class_section":        (req.classSection
+                                 or _chapter_class(db, getattr(req, "chapterId", None))
+                                 or _class_section(teacher, db)),
+        # Form override first, then the chapter's own subject, and only then
+        # the teacher's record — which is the right answer least often.
+        "subject":              (req.subject
+                                 or _chapter_subject(db, getattr(req, "chapterId", None))
+                                 or teacher.subject_name or ""),
         "chapter":              req.chapter,
         "no_of_periods":        req.noOfPeriods,
         "date_of_commencement": req.dateOfCommencement.isoformat() if req.dateOfCommencement else "",
@@ -294,8 +355,11 @@ async def generate_lesson_plan(req, teacher, db=None) -> dict:
     # and the plan comes back pitched at no class in particular. The AI service
     # wants class and section as separate fields; the teacher record already has
     # them apart, and a form override ("Class 8 A") is split on its last space.
-    if req.classSection:
-        level, section = _split_class_section(req.classSection)
+    # Split from whichever answer the header settled on, so the prompt and
+    # the printed header always name the same class.
+    resolved_class = header["class_section"]
+    if resolved_class:
+        level, section = _split_class_section(resolved_class)
     else:
         level = _class_name(teacher, db)
         section = teacher.section_1 or ""
