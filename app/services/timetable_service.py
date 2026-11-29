@@ -1,12 +1,14 @@
 """
 A teacher's own timetable.
 
-Reads sgs_timetable for one teacher and joins the school's period structure
-from sgs_period_master so each slot can be shown at its real time.
+Reads `timetable` for one teacher and joins the school's period structure
+from `period_master` so each slot can be shown at its real time. Those are
+the same tables the Admin module writes and the student module reads — see
+app/models/timetable.py for why faculty moved off the sgs_-prefixed pair.
 
 Two things the schema does not settle, and this module takes a position on:
 
-  schedule_type   sgs_period_master has 'full' and 'half', but sgs_timetable
+  schedule_type   period_master has 'full' and 'half', but timetable
                   rows do not say which they belong to. Which weekdays are half
                   days is a school rule that is not recorded anywhere, so it is
                   a parameter here, defaulting to 'full'. When the school tells
@@ -28,15 +30,8 @@ from app.models.timetable import PeriodMaster, Timetable
 from app.schemas.timetable import PeriodOut, SlotOut, TimetableResponse
 from app.services.teacher_class_service import class_display_name
 
-ACTIVE = "Active"
-
 DAY_NAMES = {1: "Monday", 2: "Tuesday", 3: "Wednesday",
              4: "Thursday", 5: "Friday", 6: "Saturday"}
-
-
-def _live(column):
-    """record_status is nullable and defaults to 'Active', so null counts."""
-    return (column.is_(None)) | (column == ACTIVE)
 
 
 def current_academic_year(db: Session, teacher_key: str) -> Optional[str]:
@@ -48,7 +43,7 @@ def current_academic_year(db: Session, teacher_key: str) -> Optional[str]:
     """
     row = (
         db.query(Timetable.academic_year)
-        .filter(Timetable.teacher_id == teacher_key, _live(Timetable.record_status))
+        .filter(Timetable.teacher_id == teacher_key)
         .order_by(Timetable.academic_year.desc())
         .first()
     )
@@ -61,7 +56,6 @@ def periods_for(db: Session, academic_year: str, schedule_type: str) -> List[Per
         .filter(
             PeriodMaster.academic_year == academic_year,
             PeriodMaster.schedule_type == schedule_type,
-            _live(PeriodMaster.record_status),
         )
         .order_by(PeriodMaster.period_no)
         .all()
@@ -97,7 +91,6 @@ def teacher_week(
         .filter(
             Timetable.teacher_id == teacher_key,
             Timetable.academic_year == year,
-            _live(Timetable.record_status),
         )
         .order_by(Timetable.day_of_week, Timetable.period_no)
         .all()
@@ -125,7 +118,7 @@ def teacher_week(
         for r in rows
     ]
 
-    # The unique constraint on sgs_timetable is per class, so nothing stops the
+    # The unique constraint on timetable is per class, so nothing stops the
     # same teacher being booked for two classes in one period. Report it.
     seen = defaultdict(list)
     for s in slots:
