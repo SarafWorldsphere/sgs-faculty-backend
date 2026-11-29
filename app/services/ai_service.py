@@ -623,35 +623,67 @@ async def _competitive_topics(exam, grade, subject, board, teacher,
     if not isinstance(subjects, list):
         return []
 
-    wanted_subject = (subject or "").strip().lower()
     seen = {t.strip().lower() for t in exclude}
-    out: list[str] = []
-    for entry in subjects:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("subject_name") or "").strip()
-        # Social Science covers History, Geography and Civics, so a strict
-        # match would throw all three away. Either side containing the other
-        # is the practical reading.
-        if wanted_subject and name:
-            a, b = name.lower(), wanted_subject
-            if a not in b and b not in a and not _COMPETITIVE_UMBRELLA.get(b, set()) & {a}:
+
+    def _collect(only_matching: bool) -> list[str]:
+        found: list[str] = []
+        taken = set(seen)
+        for entry in subjects:
+            if not isinstance(entry, dict):
                 continue
-        for topic in entry.get("topics") or []:
-            t = str(topic).strip()
-            if t and t.lower() not in seen:
-                seen.add(t.lower())
-                out.append(t)
-    return out
+            name = str(entry.get("subject_name") or "").strip()
+            if only_matching and not _subject_matches(name, subject):
+                continue
+            for topic in entry.get("topics") or []:
+                t = str(topic).strip()
+                if t and t.lower() not in taken:
+                    taken.add(t.lower())
+                    found.append(t)
+        return found
+
+    out = _collect(only_matching=True)
+    # The exam names its subjects however it likes, and a name we fail to
+    # recognise should not leave the teacher with no paper at all. A paper
+    # from the whole syllabus is a worse match than one from their subject,
+    # and a much better answer than "no topics found".
+    return out or _collect(only_matching=False)
 
 
-# Subjects that are really a group of subjects on the exam's own syllabus.
-_COMPETITIVE_UMBRELLA = {
-    "social science": {"history", "geography", "civics", "political science", "economics"},
-    "social studies": {"history", "geography", "civics", "political science", "economics"},
-    "science": {"physics", "chemistry", "biology", "physical science", "biological science"},
-    "general science": {"physics", "chemistry", "biology", "physical science", "biological science"},
+# What a subject is called on the exam's syllabus is not what the school
+# calls it. NTSE answers "Social Studies" where the school says "Social
+# Science", and sometimes splits the same thing into History, Geography and
+# Civics. Each school subject maps to every name it might appear under.
+_COMPETITIVE_SUBJECT_GROUPS = {
+    "social": {"social science", "social studies", "history", "geography",
+               "civics", "political science", "economics", "eco", "pol science"},
+    "science": {"science", "general science", "physics", "chemistry", "biology",
+                "physical science", "biological science", "life science"},
+    "maths": {"maths", "mathematics", "math"},
 }
+
+
+def _subject_group(name: str) -> str | None:
+    """Which family a subject name belongs to, or None if it is its own thing."""
+    n = (name or "").strip().lower()
+    if not n:
+        return None
+    for group, members in _COMPETITIVE_SUBJECT_GROUPS.items():
+        if n in members:
+            return group
+    return None
+
+
+def _subject_matches(exam_subject: str, wanted: str) -> bool:
+    """Is this subject on the exam's syllabus the one the teacher asked for?"""
+    a, b = (exam_subject or "").strip().lower(), (wanted or "").strip().lower()
+    if not b:
+        return True
+    if not a:
+        return False
+    if a == b or a in b or b in a:
+        return True
+    ga, gb = _subject_group(a), _subject_group(b)
+    return bool(ga and ga == gb)
 
 
 async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
