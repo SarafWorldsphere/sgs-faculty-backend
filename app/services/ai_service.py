@@ -1,6 +1,8 @@
 import base64
 import json
 import re
+import asyncio
+
 import httpx
 from fastapi import HTTPException, status
 from saraswati_tenant import current_school
@@ -484,58 +486,106 @@ async def generate_question_paper(
         _ai_error(e)
 
 
-async def generate_competitive_paper(req, teacher) -> dict:
+async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
     """
     A competitive paper — NMMS, an olympiad, a scholarship test.
 
-    The AI service has one paper endpoint, so this is that same call with the
-    pattern attached, not a second service. Everything the Configure screen
-    collected is forwarded: the service reads the fields it knows and ignores
-    the rest, which is what lets the screen ship ahead of the generator.
+    This used to POST the whole Configure screen, camelCased, at
+    /api/v1/ai/teacher/question-paper. That path is gone: it answers 404, and
+    _ai_error passes the upstream status through, so the screen reported
+    "AI service error" with a 404 and looked as though our own endpoint was
+    missing. It was not — the route was registered the whole time and the
+    call behind it was dead.
 
-    totalMarks is deliberately not checked here. The service accepts a fixed
-    set of totals and answers "Total marks must be valid." for anything else,
-    and _ai_error passes that message straight through to the teacher. One
-    rule, living in the service that owns it, rather than a copy here that
-    goes stale the day they widen it.
+    The replacement is /api/faculty/competitive/generate, and it is a
+    narrower thing. It takes one exam, one class, one subject and one topic,
+    and answers with a handful of multiple-choice questions, each with its
+    answer and an explanation. There is no marks, no blueprint, no difficulty
+    and no question count in that contract, so the rest of what the screen
+    collects has nowhere to go: the pattern still decides the marks, here,
+    and the paper is assembled from however many questions come back.
     """
-    payload = {
-        # What the service reads today.
-        "chapterId": req.chapterId if req.chapterId is not None
-                     else (req.chapterIds[0] if req.chapterIds else None),
-        "difficulty": req.difficulty,
-        "totalMarks": req.totalMarks,
-        "questionType": req.questionType,
-        "syllabus": _school_board(),
-        "userInfo": _user_info(teacher),
+    exam = (req.examTarget or req.examType or "").strip()
+    grade = _grade_level(req.classLevel)
+    subject = (req.subject or "").strip()
+    board = _school_board()
 
-        # The competitive pattern. Accepted by the service and, as far as we
-        # can tell from the outside, ignored by it today — an unknown field
-        # does not make it complain. Sent anyway, so the papers start
-        # following the pattern the day it reads them, with nothing to change
-        # on this side.
-        "examType": req.examType,
-        "examTarget": req.examTarget,
-        "chapterIds": req.chapterIds,
-        "classLevel": req.classLevel,
-        "subject": req.subject,
-        "difficultyMix": req.difficultyMix,
-        "blueprint": req.blueprint,
-        "minutes": req.minutes,
-        "negativeMarking": req.negativeMarking,
-        "questionCount": req.questionCount,
-        "marksEach": req.marksEach,
-    }
-    try:
+    if not topics:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Choose at least one chapter — the competitive generator works a "
+            "topic at a time.",
+        )
+
+    async def _one(topic: str) -> list[dict]:
+        payload = {
+            "exam_type": exam or "General",
+            "class_level": (grade or "").replace("Class ", "") or "",
+            "subject": subject,
+            "topic": topic,
+            # Quiz returns questions with the answer and an explanation.
+            # Study Material returns notes, which is a different screen.
+            "content_type": "Quiz",
+            "syllabus": board,
+            **_caller(teacher),
+        }
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             r = await client.post(
-                f"{settings.AI_SERVICE_URL}/api/v1/ai/teacher/question-paper",
+                f"{settings.AI_SERVICE_URL}/api/faculty/competitive/generate",
                 json=payload,
             )
             r.raise_for_status()
-            return r.json()
-    except Exception as e:
+            body = r.json()
+        content = body.get("competitive_content") if isinstance(body, dict) else None
+        found = (content or {}).get("questions") if isinstance(content, dict) else None
+        return found if isinstance(found, list) else []
+
+    try:
+        # One topic per request: the endpoint takes a single `topic` and
+        # answers with a handful of questions for it, so a paper spanning
+        # three chapters is three requests. Run together rather than in turn —
+        # each takes around fifteen seconds and a teacher is waiting.
+        results = await asyncio.gather(*(_one(t) for t in topics),
+                                       return_exceptions=True)
+    except Exception as e:  # pragma: no cover - gather itself rarely raises
         _ai_error(e)
+
+    questions: list[dict] = []
+    failures: list[Exception] = []
+    for topic, result in zip(topics, results):
+        if isinstance(result, Exception):
+            failures.append(result)
+            continue
+        for q in result:
+            # The competitive shape names the answer differently and carries
+            # no type or marks. Options are present, so the paper reads it as
+            # multiple choice; marks come from the teacher's pattern, which
+            # this endpoint knows nothing about.
+            questions.append({
+                **q,
+                "type": q.get("type") or "mcq",
+                "answer": q.get("answer") or q.get("correct_answer"),
+                "topic": topic,
+            })
+
+    # Every topic failed: that is the service being unavailable, not a thin
+    # paper. One failing out of three is a thin paper, and the blueprint
+    # shows the gap rather than hiding it.
+    if failures and not questions:
+        _ai_error(failures[0])
+
+    return {
+        "status": "success",
+        "questions": questions,
+        "competitive": {
+            "exam": exam or None,
+            "class": grade,
+            "subject": subject or None,
+            "syllabus": board,
+            "topics": topics,
+            "topics_failed": len(failures),
+        },
+    }
 
 
 async def correct_answer(
