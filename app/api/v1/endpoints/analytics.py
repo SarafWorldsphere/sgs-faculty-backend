@@ -39,7 +39,7 @@ async def student(
     scope, data = performance_service.student_performance(
         db, teacher, class_id, body.studentName, body.subject
     )
-    return await assess_performance(scope, data, teacher)
+    return await assess_performance(scope, data, teacher, report_type="individual_student")
 
 
 @router.post("/class")
@@ -53,4 +53,4 @@ async def class_report(
     scope, data = performance_service.class_performance(
         db, teacher, class_id, body.subject
     )
-    return await assess_performance(scope, data, teacher)
+    return await assess_performance(scope, data, teacher, report_type="whole_class")
