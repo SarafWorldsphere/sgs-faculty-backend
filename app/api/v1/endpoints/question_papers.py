@@ -130,6 +130,13 @@ class CompetitivePaperRequest(BaseModel):
     questionCount: Optional[int] = None
     marksEach: Optional[int] = None
 
+    def selected_chapter_ids(self) -> list[int]:
+        """Same reading as the school paper: chapterId first, then the list."""
+        ids = list(self.chapterIds) if self.chapterIds else []
+        if self.chapterId is not None and self.chapterId not in ids:
+            ids.insert(0, self.chapterId)
+        return ids
+
 
 class QuestionPaperSave(BaseModel):
     title: str
@@ -242,6 +249,7 @@ async def generate(
 async def generate_competitive(
     body: CompetitivePaperRequest,
     teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
 ):
     """
     A competitive paper, as opposed to a school test.
@@ -252,7 +260,10 @@ async def generate_competitive(
     ignore chapters entirely. Keeping them apart means /generate stays the
     narrow, required-chapter call it has always been.
     """
-    return await generate_competitive_paper(body, teacher)
+    # The competitive endpoint works a topic at a time, so the chapters the
+    # teacher picked are resolved to names here, the same way /generate does.
+    topics = _chapter_names(db, body.selected_chapter_ids()) if body.selected_chapter_ids() else []
+    return await generate_competitive_paper(body, teacher, topics)
 
 
 @router.post("", response_model=QuestionPaperOut, status_code=status.HTTP_201_CREATED)
