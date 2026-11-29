@@ -550,6 +550,110 @@ async def generate_question_paper(
         _ai_error(e)
 
 
+# The competitive endpoint answers with about five questions per topic. Used
+# only to decide how many topics to ask for; the real count is whatever comes
+# back, and a short paper shows as blanks rather than being hidden.
+_COMPETITIVE_PER_TOPIC = 5
+# A ceiling on the fan-out. Twelve requests is already a long wait and a lot
+# of load on one teacher's click.
+_COMPETITIVE_MAX_CALLS = 12
+# How many of those run at once. The AI service is a single process and
+# serialises its upstream calls, so firing ten together does not make them
+# finish sooner — it makes the last ones sit in its queue past our 60 second
+# timeout and fail, which is exactly what happened: every call reached the
+# service and returned 200, and four of them came back after we had given up.
+# Four at a time keeps each request being served rather than queued.
+_COMPETITIVE_CONCURRENCY = 4
+
+
+def _competitive_target(req) -> int:
+    """How many questions the teacher's pattern asks for, or 0 if it is silent."""
+    count = getattr(req, "questionCount", None)
+    if isinstance(count, int) and count > 0:
+        return count
+
+    blueprint = getattr(req, "blueprint", None)
+    if isinstance(blueprint, list):
+        total = 0
+        for row in blueprint:
+            n = row.get("count") if isinstance(row, dict) else getattr(row, "count", None)
+            if isinstance(n, int) and n > 0:
+                total += n
+        if total:
+            return total
+
+    marks = getattr(req, "totalMarks", None)
+    each = getattr(req, "marksEach", None) or 1
+    if isinstance(marks, int) and marks > 0 and each > 0:
+        return max(1, marks // each)
+    return 0
+
+
+async def _competitive_topics(exam, grade, subject, board, teacher,
+                              exclude: list[str]) -> list[str]:
+    """
+    The exam's own syllabus for this class, from /competitive/structure.
+
+    It answers with the subjects an exam covers and the topics under each.
+    Narrowed to the teacher's subject when they picked one, because an NMMS
+    Social Science paper should not quietly fill up with Physics.
+
+    A failure here is not an error: the paper is simply built from the
+    chapters the teacher chose, which is what happened before this existed.
+    """
+    payload = {
+        "exam_type": exam or "General",
+        "class_level": (grade or "").replace("Class ", "") or "",
+        "syllabus": board,
+        **_caller(teacher),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            r = await client.post(
+                f"{settings.AI_SERVICE_URL}/api/faculty/competitive/structure",
+                json=payload,
+            )
+            r.raise_for_status()
+            body = r.json()
+    except Exception:
+        return []
+
+    structure = (body or {}).get("exam_structure") or {}
+    subjects = structure.get("subjects")
+    if not isinstance(subjects, list):
+        return []
+
+    wanted_subject = (subject or "").strip().lower()
+    seen = {t.strip().lower() for t in exclude}
+    out: list[str] = []
+    for entry in subjects:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("subject_name") or "").strip()
+        # Social Science covers History, Geography and Civics, so a strict
+        # match would throw all three away. Either side containing the other
+        # is the practical reading.
+        if wanted_subject and name:
+            a, b = name.lower(), wanted_subject
+            if a not in b and b not in a and not _COMPETITIVE_UMBRELLA.get(b, set()) & {a}:
+                continue
+        for topic in entry.get("topics") or []:
+            t = str(topic).strip()
+            if t and t.lower() not in seen:
+                seen.add(t.lower())
+                out.append(t)
+    return out
+
+
+# Subjects that are really a group of subjects on the exam's own syllabus.
+_COMPETITIVE_UMBRELLA = {
+    "social science": {"history", "geography", "civics", "political science", "economics"},
+    "social studies": {"history", "geography", "civics", "political science", "economics"},
+    "science": {"physics", "chemistry", "biology", "physical science", "biological science"},
+    "general science": {"physics", "chemistry", "biology", "physical science", "biological science"},
+}
+
+
 async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
     """
     A competitive paper — NMMS, an olympiad, a scholarship test.
@@ -574,12 +678,20 @@ async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
     subject = (req.subject or "").strip()
     board = _school_board()
 
-    if not topics:
+    # No chapter is a valid answer here, and the screen says so: a
+    # competitive paper draws on the whole syllabus. It used to be refused,
+    # because the old endpoint wrote questions from chapter text and had no
+    # source without one. /competitive/structure removes that limit — it
+    # returns the exam's own syllabus for the class, which is a better source
+    # for NTSE or NMMS than this school's chapter list anyway.
+    if not topics and not (exam or subject):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "Choose at least one chapter — the competitive generator works a "
-            "topic at a time.",
+            "Choose an exam pattern, or a subject, or at least one chapter — "
+            "the generator needs something to write about.",
         )
+
+    gate = asyncio.Semaphore(_COMPETITIVE_CONCURRENCY)
 
     async def _one(topic: str) -> list[dict]:
         payload = {
@@ -593,22 +705,46 @@ async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
             "syllabus": board,
             **_caller(teacher),
         }
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            r = await client.post(
-                f"{settings.AI_SERVICE_URL}/api/faculty/competitive/generate",
-                json=payload,
-            )
-            r.raise_for_status()
-            body = r.json()
+        # Inside the gate: the timeout should measure how long the service
+        # takes to answer, not how long we spent waiting our turn.
+        async with gate:
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                r = await client.post(
+                    f"{settings.AI_SERVICE_URL}/api/faculty/competitive/generate",
+                    json=payload,
+                )
+                r.raise_for_status()
+                body = r.json()
         content = body.get("competitive_content") if isinstance(body, dict) else None
         found = (content or {}).get("questions") if isinstance(content, dict) else None
         return found if isinstance(found, list) else []
 
+    # How many questions the paper actually needs. The competitive endpoint
+    # answers with about five per topic, so one chapter never fills a
+    # fifty-question paper and the rest printed as "Not generated by AI yet".
+    wanted = _competitive_target(req)
+
+    # The teacher's own chapters first — those are what they chose — then the
+    # exam's own syllabus from /competitive/structure, which exists precisely
+    # to say what an exam covers at a given class. Without it there is nowhere
+    # else to draw from once the chosen chapters run out.
+    if not topics or (wanted and len(topics) * _COMPETITIVE_PER_TOPIC < wanted):
+        topics = topics + await _competitive_topics(exam, grade, subject, board, teacher,
+                                                    exclude=topics)
+
+    # Enough topics for the target, and no more: each request costs about
+    # fifteen seconds and nobody wants a minute of extra waiting for
+    # questions that will be dropped.
+    if wanted:
+        needed = max(1, -(-wanted // _COMPETITIVE_PER_TOPIC))
+        topics = topics[:min(len(topics), max(needed, 1), _COMPETITIVE_MAX_CALLS)]
+    else:
+        topics = topics[:_COMPETITIVE_MAX_CALLS]
+
     try:
-        # One topic per request: the endpoint takes a single `topic` and
-        # answers with a handful of questions for it, so a paper spanning
-        # three chapters is three requests. Run together rather than in turn —
-        # each takes around fifteen seconds and a teacher is waiting.
+        # One topic per request: the endpoint takes a single `topic`. Run them
+        # together rather than in turn — each takes around fifteen seconds and
+        # a teacher is waiting.
         results = await asyncio.gather(*(_one(t) for t in topics),
                                        return_exceptions=True)
     except Exception as e:  # pragma: no cover - gather itself rarely raises
@@ -637,6 +773,13 @@ async def generate_competitive_paper(req, teacher, topics: list[str]) -> dict:
     # shows the gap rather than hiding it.
     if failures and not questions:
         _ai_error(failures[0])
+
+    if not questions and not topics:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "No topics found for this exam and class. Pick a chapter and try "
+            "again.",
+        )
 
     return {
         "status": "success",
