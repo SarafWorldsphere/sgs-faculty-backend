@@ -23,7 +23,12 @@ _SCAN_TIMEOUT = 300.0
 # settings.SCHOOL_BOARD stays as the fallback: a single-school deployment has
 # no tenant config to read, and a tenant whose config predates this key should
 # keep working rather than send the AI something it does not understand.
-_BOARDS = ("State", "CBSE")
+# "SCERT AP" is the value that switches the AI service onto the Andhra
+# Pradesh CCE/CBA blueprints — FA1-FA4 at 35 marks, SA1/SA2 at 80, the Class 8
+# split science papers, slip tests. Without it in this tuple the board fell
+# back to the configured default and every AP paper came back generic, because
+# the engine was never told which syllabus to follow.
+_BOARDS = ("State", "CBSE", "SCERT AP")
 
 
 def _school_board() -> str:
@@ -399,6 +404,20 @@ def _format_type(question_type: str | None) -> str:
     return key if key in _FORMAT_TYPES else "all"
 
 
+def _grade_level(class_label: str | None) -> str | None:
+    """
+    "7th Grade - A" -> "Class 7", which is the spelling the AI service uses.
+
+    Section is dropped: a paper is set for a class, not for one section of it,
+    and sending "7th Grade - A" matched nothing on their side.
+    """
+    if not class_label:
+        return None
+    import re
+    m = re.search(r"(\d+)", str(class_label))
+    return f"Class {m.group(1)}" if m else str(class_label).strip() or None
+
+
 async def generate_question_paper(
     topics: list[str],
     difficulty: str,
@@ -406,6 +425,9 @@ async def generate_question_paper(
     teacher,
     question_type: str | None = None,
     num_questions: int | None = None,
+    assessment_type: str | None = None,
+    class_level: str | None = None,
+    subject: str | None = None,
 ) -> dict:
     """
     `topics` are chapter *names*, not ids.
@@ -436,6 +458,20 @@ async def generate_question_paper(
     # the service keeps its own default instead of reading a null as zero.
     if num_questions:
         payload["num_questions"] = num_questions
+
+    # The three fields the service's own specification names and we were not
+    # sending. Together with syllabus they are what selects a blueprint:
+    # assessment_type picks FA1 / SA1 / CBA-1 / SLIP_TEST, grade_level lets it
+    # apply the Class 8 split-science rule, and subject scopes the questions.
+    # Omitted when unknown rather than sent empty, so the service keeps its
+    # own defaults instead of reading a blank as a choice.
+    if assessment_type and str(assessment_type).strip():
+        payload["assessment_type"] = str(assessment_type).strip()
+    grade = _grade_level(class_level)
+    if grade:
+        payload["grade_level"] = grade
+    if subject and str(subject).strip():
+        payload["subject"] = str(subject).strip()
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             r = await client.post(
@@ -749,6 +785,74 @@ def _as_analysis(body) -> dict:
     return body
 
 
+def _bullet_list(value) -> list[str]:
+    items = value if isinstance(value, list) else ([value] if isinstance(value, str) else [])
+    return [str(i).strip() for i in items if str(i).strip()]
+
+
+def _render_chapters(report: dict) -> list[str]:
+    """
+    The chapter breakdown, which is the body of an individual report.
+
+    The service returns strong_chapters, average_chapters and weak_chapters,
+    each with the chapter, its subject and a written note. We were printing
+    only the one-line strengths and weaknesses and dropping all of this —
+    the part that tells a teacher which chapter to go back to.
+    """
+    breakdown = report.get("chapter_breakdown")
+    if not isinstance(breakdown, dict):
+        return []
+
+    lines: list[str] = []
+    for key, heading in (("strong_chapters", "Strong chapters"),
+                         ("average_chapters", "Coming along"),
+                         ("weak_chapters", "Needs attention")):
+        entries = breakdown.get(key)
+        if not isinstance(entries, list) or not entries:
+            continue
+        lines.append("")
+        lines.append(f"{heading}:")
+        for e in entries:
+            if not isinstance(e, dict):
+                lines.append(f"• {str(e).strip()}")
+                continue
+            chapter = str(e.get("chapter") or "").strip()
+            subject = str(e.get("subject") or "").strip()
+            note = str(e.get("performance_note") or "").strip()
+            title = f"{chapter} ({subject})" if chapter and subject else (chapter or subject)
+            lines.append(f"• {title}" if title else "•")
+            if note:
+                lines.append(f"  {note}")
+    return lines
+
+
+def _render_students(report: dict) -> list[str]:
+    """The whole-class tiers: who is doing well, who needs support."""
+    categories = report.get("student_categories")
+    if not isinstance(categories, dict):
+        return []
+
+    lines: list[str] = []
+    for key, heading in (("good_students", "Doing well"),
+                         ("average_students", "Steady"),
+                         ("needs_support_students", "Needs support")):
+        entries = categories.get(key)
+        if not isinstance(entries, list) or not entries:
+            continue
+        lines.append("")
+        lines.append(f"{heading}:")
+        for e in entries:
+            if isinstance(e, dict):
+                name = str(e.get("student_name") or "").strip()
+                summary = str(e.get("summary") or "").strip()
+                lines.append(f"• {name}" if name else "•")
+                if summary:
+                    lines.append(f"  {summary}")
+            else:
+                lines.append(f"• {str(e).strip()}")
+    return lines
+
+
 def _render_report(report: dict) -> str:
     """The assess report as something a teacher can read."""
     lines: list[str] = []
@@ -760,6 +864,30 @@ def _render_report(report: dict) -> str:
     score = report.get("overall_score")
     if isinstance(score, (int, float)):
         lines.append(f"Overall: {score}%")
+
+    subjects = report.get("subjects_covered")
+    if isinstance(subjects, list) and subjects:
+        lines.append("Subjects: " + ", ".join(str(x).strip() for x in subjects if str(x).strip()))
+
+    # The two shapes the service answers with. Only one is ever present.
+    lines.extend(_render_chapters(report))
+    lines.extend(_render_students(report))
+
+    overview = report.get("subject_overview")
+    if isinstance(overview, list) and overview:
+        lines.append("")
+        lines.append("By subject:")
+        for o in overview:
+            if isinstance(o, dict):
+                subject = str(o.get("subject") or "").strip()
+                highlight = str(o.get("highlight") or "").strip()
+                lines.append(f"• {subject}: {highlight}" if subject else f"• {highlight}")
+
+    focus = _bullet_list(report.get("focus_areas"))
+    if focus:
+        lines.append("")
+        lines.append("Focus on:")
+        lines.extend(f"• {f}" for f in focus)
 
     for key, heading in (("strengths", "Strengths"),
                          ("weaknesses", "Needs work")):
@@ -780,7 +908,7 @@ def _render_report(report: dict) -> str:
 
 
 async def assess_performance(scope_description: str, performance_data: dict,
-                             teacher) -> dict:
+                             teacher, report_type: str = "individual_student") -> dict:
     """
     Ask the AI service to read a set of marks.
 
@@ -792,6 +920,12 @@ async def assess_performance(scope_description: str, performance_data: dict,
     gathers them first (see performance_service).
     """
     payload = {
+        # The service has two modes and the report it returns is shaped
+        # differently in each: individual_student answers with a chapter
+        # breakdown, whole_class with students sorted into tiers. We were
+        # sending neither, leaving it to infer the mode from the prose in
+        # scope_description.
+        "report_type": report_type,
         "scope_description": scope_description,
         "performance_data": performance_data,
         **_caller(teacher),

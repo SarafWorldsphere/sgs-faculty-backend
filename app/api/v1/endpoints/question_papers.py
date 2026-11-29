@@ -83,6 +83,13 @@ class QuestionPaperRequest(BaseModel):
     # it, so Pydantic dropped it on the way in and the paper's shape was lost
     # between the two. It is how many questions the teacher asked for.
     blueprint: list[BlueprintRow] = []
+    # Declared for the same reason blueprint is: the Configure screen has been
+    # sending all three and Pydantic silently dropped them, so the paper was
+    # generated without knowing which test, which class or which subject it
+    # was for. They are what the AI service uses to pick a blueprint.
+    examType: str | None = None
+    classLevel: str | None = None
+    subject: str | None = None
 
     def selected_chapter_ids(self) -> list[int]:
         ids = list(self.chapterIds) if self.chapterIds else []
@@ -225,6 +232,9 @@ async def generate(
         question_type=body.questionType,
         num_questions=body.question_count(),
         teacher=teacher,
+        assessment_type=body.examType,
+        class_level=body.classLevel,
+        subject=body.subject,
     )
 
 
