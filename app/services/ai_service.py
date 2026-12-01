@@ -10,7 +10,7 @@ from saraswati_tenant import current_school
 from app.core.config import settings
 from app.models.class_master import ClassMaster
 
-_TIMEOUT = 60.0
+_TIMEOUT = 180.0 
 
 # Reading a stack of scanned sheets, or planning a whole subject's year, both
 # run well past a single answer's worth of work.
@@ -487,7 +487,7 @@ def _grade_level(class_label: str | None) -> str | None:
 async def generate_question_paper(
     topics: list[str],
     difficulty: str,
-    total_marks: int,
+    total_marks: float | int,
     teacher,
     question_type: str | None = None,
     num_questions: int | None = None,
@@ -556,7 +556,7 @@ async def generate_question_paper(
 _COMPETITIVE_PER_TOPIC = 5
 # A ceiling on the fan-out. Twelve requests is already a long wait and a lot
 # of load on one teacher's click.
-_COMPETITIVE_MAX_CALLS = 12
+_COMPETITIVE_MAX_CALLS = 100
 # How many of those run at once. The AI service is a single process and
 # serialises its upstream calls, so firing ten together does not make them
 # finish sooner — it makes the last ones sit in its queue past our 60 second
@@ -583,9 +583,11 @@ def _competitive_target(req) -> int:
             return total
 
     marks = getattr(req, "totalMarks", None)
-    each = getattr(req, "marksEach", None) or 1
-    if isinstance(marks, int) and marks > 0 and each > 0:
-        return max(1, marks // each)
+    each = getattr(req, "marksEach", None)
+    if each is None or not isinstance(each, (int, float)) or each <= 0:
+        each = 1
+    if isinstance(marks, (int, float)) and marks > 0:
+        return max(1, int(round(marks / each)))
     return 0
 
 
