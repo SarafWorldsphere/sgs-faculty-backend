@@ -77,7 +77,7 @@ class QuestionPaperRequest(BaseModel):
     chapterId: int | None = None
     chapterIds: list[int] = []
     difficulty: str = "Medium"
-    totalMarks: int = 50
+    totalMarks: float = 50
     questionType: str | None = None   # None = all question types
     # The Configure screen has always sent this and the schema never declared
     # it, so Pydantic dropped it on the way in and the paper's shape was lost
@@ -116,7 +116,7 @@ class CompetitivePaperRequest(BaseModel):
     chapterId: Optional[int] = None
     chapterIds: list[int] = []
     difficulty: str = "Medium"
-    totalMarks: int
+    totalMarks: float
     questionType: Optional[str] = None
 
     examType: Optional[str] = None
@@ -128,7 +128,7 @@ class CompetitivePaperRequest(BaseModel):
     minutes: Optional[int] = None
     negativeMarking: Optional[bool] = None
     questionCount: Optional[int] = None
-    marksEach: Optional[int] = None
+    marksEach: Optional[float] = None
 
     def selected_chapter_ids(self) -> list[int]:
         """Same reading as the school paper: chapterId first, then the list."""
@@ -143,7 +143,7 @@ class QuestionPaperSave(BaseModel):
     chapterId: Optional[int] = None
     subject: Optional[str] = None
     difficulty: Optional[str] = None
-    totalMarks: Optional[int] = None
+    totalMarks: Optional[float] = None
     questionType: Optional[str] = None
     # One of these must be present — whichever shape the AI produced.
     paperText: Optional[str] = None
