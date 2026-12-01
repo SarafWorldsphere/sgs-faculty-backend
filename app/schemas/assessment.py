@@ -120,6 +120,10 @@ class AssessmentOut(BaseModel):
     subject:         Optional[str]
     chapter:         Optional[str]
     assessment_type: AssessmentType
+    # The nth test of this type for this class and subject this year. Lets
+    # the screen tell two same-day tests apart without relying on the title,
+    # which is free text and identical by default.
+    seq_no:          Optional[int] = None
     max_marks:       float
     assessment_date: Optional[date]
     total_students:  int

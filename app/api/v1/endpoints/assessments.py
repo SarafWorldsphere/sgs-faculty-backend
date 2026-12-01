@@ -30,6 +30,7 @@ def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
         subject=a.subject,
         chapter=a.chapter,
         assessment_type=a.assessment_type,
+        seq_no=a.seq_no,
         max_marks=float(a.max_marks),
         assessment_date=a.assessment_date,
         total_students=len(a.results),
@@ -159,6 +160,11 @@ def enter_marks(
         )
     try:
         assessment = marks_service.create_assessment_with_marks(db, teacher, class_id, payload)
+    except marks_service.DuplicateAssessmentError as exc:
+        # 409, not 400: the request is well formed, it conflicts with a row
+        # that already exists. Marks Entry prints `detail` into its error
+        # banner, so the teacher reads this sentence as written.
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
     except marks_service.RollError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 

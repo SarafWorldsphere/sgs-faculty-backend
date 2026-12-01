@@ -70,12 +70,7 @@ def get_chapters(
             )
             .all()
         }
-        # Only narrow when the class actually has subjects of theirs. A class
-        # with none would otherwise empty the screen, and a teacher with no
-        # mapped subject in that class is better served the old wide list
-        # than a blank page.
-        if in_class:
-            allowed = sorted(in_class)
+        allowed = sorted(in_class)
 
     if not allowed:
         # No subject assignment we can resolve. Returning everything is how the
