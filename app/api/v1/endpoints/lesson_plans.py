@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_teacher
 from app.db.session import get_db
 from app.models.lesson_plan import TeacherLessonPlan
+from app.models.lesson_plan_item import DailyMarkingItemLog, LessonPlanItem
 from app.models.subject import SubjectMaster
 from app.models.teacher import TeacherMaster
 from app.services.teacher_subjects import subject_ids_for
@@ -17,8 +19,18 @@ from app.schemas.lesson_plan import (
     LessonPlanCompletionRequest,
     LessonPlanListResponse,
     LessonPlanOut,
+    LessonPlanItemOut,
+    LessonPlanItemsResponse,
+    LessonPlanItemsLogRequest,
+    LessonPlanItemsLogResponse,
 )
 from app.services.ai_service import generate_lesson_plan
+from app.services.lesson_plan_items_service import (
+    completion_percent,
+    replace_items_for_plan,
+)
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/lesson-plans", tags=["lesson-plans"])
 
@@ -139,9 +151,150 @@ def save_plan(
         created_at=datetime.now(timezone.utc),
     )
     db.add(record)
+    # flush, not commit: the plan needs its id so its items can point at it,
+    # and both are written in one transaction so a plan never exists without
+    # the checklist Daily Marking expects to find.
+    db.flush()
+
+    # A checklist is a convenience; the plan is the work. If extraction fails
+    # — an unexpected plan shape, a missing section — the plan is still saved
+    # and the failure is logged. Losing a teacher's lesson plan because a
+    # sub-topic list could not be built would be the wrong trade.
+    items_saved = 0
+    try:
+        items_saved = replace_items_for_plan(db, record)
+    except Exception:
+        log.exception("Could not extract items for lesson plan %s", record.lesson_plan_id)
+        db.rollback()
+        db.add(record)
+
     db.commit()
     db.refresh(record)
-    return {"lesson_plan_id": record.lesson_plan_id, "message": "Plan saved"}
+    return {
+        "lesson_plan_id": record.lesson_plan_id,
+        "items_saved": items_saved,
+        "message": "Plan saved",
+    }
+
+
+@router.get("/items", response_model=LessonPlanItemsResponse)
+def list_items(
+    class_id: int,
+    subject_id: int,
+    period_no: int | None = None,
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """
+    The checklist for one class and subject: sub-topics to tick, activities to
+    choose from, and how far through the syllabus this class is.
+
+    period_no narrows the sub-topics to the ones a plan placed in that period.
+    Items with no period are always included — they belong to the subject, not
+    to one slot — so a teacher never finds a period with nothing to tick.
+
+    Row-level security scopes this to the caller's school; the query adds no
+    tenant filter of its own.
+    """
+    rows = (
+        db.query(LessonPlanItem)
+        .filter(
+            LessonPlanItem.class_id == class_id,
+            LessonPlanItem.subject_id == subject_id,
+        )
+        .order_by(LessonPlanItem.item_type, LessonPlanItem.item_seq)
+        .all()
+    )
+
+    done_ids = {
+        r[0] for r in db.query(DailyMarkingItemLog.item_id)
+        .filter(
+            DailyMarkingItemLog.class_id == class_id,
+            DailyMarkingItemLog.subject_id == subject_id,
+            DailyMarkingItemLog.is_completed.is_(True),
+        ).all()
+    }
+
+    def out(r):
+        return LessonPlanItemOut(
+            item_id=r.item_id,
+            item_text=r.item_text,
+            item_seq=r.item_seq,
+            period_no=r.period_no,
+            is_completed=r.item_id in done_ids,
+        )
+
+    subtopics = [
+        out(r) for r in rows
+        if r.item_type == "subtopic"
+        and (period_no is None or r.period_no is None or r.period_no == period_no)
+    ]
+    activities = [out(r) for r in rows if r.item_type == "activity"]
+
+    return LessonPlanItemsResponse(
+        class_id=class_id,
+        subject_id=subject_id,
+        subtopics=subtopics,
+        activities=activities,
+        completion_percent=completion_percent(db, class_id, subject_id),
+    )
+
+
+@router.post("/items/log", response_model=LessonPlanItemsLogResponse)
+def log_items(
+    body: LessonPlanItemsLogRequest,
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """
+    Record what was covered in one period.
+
+    The whole period is sent each time, not a single tick: the rows for that
+    (date, period) are replaced by what the teacher now has selected. That
+    makes unticking work, and makes a re-save correct rather than additive —
+    a teacher fixing period 3 at 6pm must not double the count.
+    """
+    scoped = (
+        db.query(LessonPlanItem.item_id)
+        .filter(
+            LessonPlanItem.class_id == body.class_id,
+            LessonPlanItem.subject_id == body.subject_id,
+        ).all()
+    )
+    allowed = {r[0] for r in scoped}
+    # An id from another class, or another school, is dropped rather than
+    # trusted. RLS already bars another school's rows; this bars another
+    # class's within the same one.
+    chosen = [i for i in body.item_ids if i in allowed]
+
+    db.query(DailyMarkingItemLog).filter(
+        DailyMarkingItemLog.log_date == body.log_date,
+        DailyMarkingItemLog.period_no == body.period_no,
+        DailyMarkingItemLog.class_id == body.class_id,
+        DailyMarkingItemLog.subject_id == body.subject_id,
+        DailyMarkingItemLog.teacher_id == str(teacher.teacher_id),
+    ).delete(synchronize_session=False)
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    for item_id in chosen:
+        db.add(DailyMarkingItemLog(
+            item_id=item_id,
+            log_date=body.log_date,
+            period_no=body.period_no,
+            class_id=body.class_id,
+            subject_id=body.subject_id,
+            teacher_id=str(teacher.teacher_id),
+            is_completed=True,
+            created_at=now,
+            updated_at=now,
+        ))
+    db.commit()
+
+    return LessonPlanItemsLogResponse(
+        saved=len(chosen),
+        ignored=len(body.item_ids) - len(chosen),
+        completion_percent=completion_percent(db, body.class_id, body.subject_id),
+    )
 
 
 @router.patch("/{plan_id}/completion")
