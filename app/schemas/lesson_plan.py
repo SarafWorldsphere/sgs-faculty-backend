@@ -84,3 +84,49 @@ class LessonPlanOut(BaseModel):
 
 class LessonPlanListResponse(BaseModel):
     plans: list[LessonPlanOut]
+
+
+# ── Sub-topics and activities a teacher ticks while marking ──────────────────
+
+
+class LessonPlanItemOut(BaseModel):
+    item_id: int
+    item_text: str
+    item_seq: int
+    # Which period a sub-topic belongs to. Null for an activity, and for a
+    # sub-topic the plan could not place in one.
+    period_no: Optional[int] = None
+    # Whether this has been ticked on any date, not only the one being
+    # marked: the checklist is progress through the syllabus, not a single
+    # day's register.
+    is_completed: bool = False
+
+
+class LessonPlanItemsResponse(BaseModel):
+    class_id: int
+    subject_id: int
+    subtopics: list[LessonPlanItemOut]
+    activities: list[LessonPlanItemOut]
+    # Completed sub-topics over all sub-topics, as a whole number. Computed on
+    # every read rather than stored — saving a plan changes the denominator
+    # and marking a period changes the numerator, so a stored copy would have
+    # two writers and drift away from both.
+    completion_percent: int
+
+
+class LessonPlanItemsLogRequest(BaseModel):
+    log_date: date
+    period_no: int
+    class_id: int
+    subject_id: int
+    # The complete selection for this period, not a single tick. Sending the
+    # whole set is what makes unticking work and a re-save idempotent.
+    item_ids: list[int] = []
+
+
+class LessonPlanItemsLogResponse(BaseModel):
+    saved: int
+    # Ids that belonged to another class and were dropped rather than trusted.
+    # Normally zero; a number here means the screen sent something stale.
+    ignored: int
+    completion_percent: int
