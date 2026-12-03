@@ -109,27 +109,39 @@ def build_items(plan_data, no_of_periods: int | None) -> list[dict]:
 
     items: list[dict] = []
 
-    for i in range(periods):
-        # The objective at this index when there is one, so a plan with
-        # objectives reads as a real checklist rather than bare numbers.
-        text = objectives[i] if i < len(objectives) else f"Period {i + 1}"
-        items.append({
-            "item_type": "subtopic",
-            "item_text": text,
-            "item_seq": i + 1,
-            "period_no": i + 1,
-        })
-
-    # Objectives beyond the period count are still sub-topics worth ticking —
-    # dropping them would lose content the plan actually contains. They carry
-    # no period, because there is no period left to attach them to.
-    for j, text in enumerate(objectives[periods:], start=periods):
-        items.append({
-            "item_type": "subtopic",
-            "item_text": text,
-            "item_seq": j + 1,
-            "period_no": None,
-        })
+    if objectives:
+        # One sub-topic per objective. Every row then says something a
+        # teacher can recognise and tick.
+        #
+        # This used to generate one row per period and fill the surplus with
+        # "Period 5", "Period 6" — a plan with four objectives over seven
+        # periods produced three empty rows. They were unstickable, so the
+        # most a teacher could reach was four of seven, and the completion
+        # figure topped out at 57% for a topic they had finished.
+        #
+        # period_no is a hint for the first few, where the plan's own order
+        # lines up with the timetable. Beyond that it is left null rather
+        # than invented: nothing knows which period the fifth objective
+        # belongs to.
+        for i, text in enumerate(objectives):
+            items.append({
+                "item_type": "subtopic",
+                "item_text": text,
+                "item_seq": i + 1,
+                "period_no": i + 1 if i < periods else None,
+            })
+    else:
+        # No objectives at all — an older plan, or one the AI returned
+        # without them. Period slots are a poor checklist but a better
+        # answer than no checklist, and they still let a teacher record
+        # that a period's work was done.
+        for i in range(periods):
+            items.append({
+                "item_type": "subtopic",
+                "item_text": f"Period {i + 1}",
+                "item_seq": i + 1,
+                "period_no": i + 1,
+            })
 
     for k, text in enumerate(activities, start=1):
         items.append({
