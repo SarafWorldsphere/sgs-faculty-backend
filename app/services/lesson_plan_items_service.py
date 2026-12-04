@@ -154,7 +154,7 @@ def build_items(plan_data, no_of_periods: int | None) -> list[dict]:
     return items
 
 
-def replace_items_for_plan(db: Session, plan_row) -> int:
+def replace_items_for_plan(db: Session, plan_row, syllabus_plan_id=None) -> int:
     """
     Write this plan's items, replacing any it had before.
 
@@ -176,7 +176,13 @@ def replace_items_for_plan(db: Session, plan_row) -> int:
             lesson_plan_id=plan_row.lesson_plan_id,
             class_id=plan_row.class_id,
             subject_id=plan_row.subject_id,
-            plan_id=getattr(plan_row, "plan_id", None),
+            # The caller's value, not plan_row's. This read
+            # getattr(plan_row, "plan_id", None), and teacher_lesson_plans has
+            # no such column — so it returned None on every row ever written
+            # and the column sat empty, which is exactly the link a chapter-wise
+            # report needs. The syllabus plan id is known by the screen that
+            # saves the plan, so it is passed in.
+            plan_id=syllabus_plan_id,
             created_at=now,
             **row,
         ))
