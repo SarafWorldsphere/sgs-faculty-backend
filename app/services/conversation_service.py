@@ -20,6 +20,7 @@ from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.models.class_master import ClassMaster
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.student import StudentMaster
 from app.models.teacher import TeacherMaster
@@ -54,9 +55,28 @@ def _student_labels(db: Session, student_ids) -> dict:
     if not ids:
         return {}
     rows = db.query(StudentMaster).filter(StudentMaster.student_id.in_(ids)).all()
+
+    # The class's real name, read from class_master in one query for the whole
+    # batch. This used to call class_display_name on the raw class_id alone,
+    # with no lookup — so a student in class 34 was labelled "34th Grade",
+    # which is not a wrong number but a wrong *name*: it reads as a real grade
+    # and the teacher has no way to tell it is the internal key. Every other
+    # service already resolves the name first and keeps class_display_name as
+    # the fallback for a class that has none; this one skipped the lookup.
+    class_ids = {s.class_id for s in rows if s.class_id is not None}
+    names = {}
+    if class_ids:
+        names = {
+            c.class_id: c.class_name
+            for c in db.query(ClassMaster).filter(ClassMaster.class_id.in_(class_ids)).all()
+            if c.class_name
+        }
+
     out = {}
     for s in rows:
-        label = class_display_name(s.class_id) if s.class_id is not None else None
+        label = None
+        if s.class_id is not None:
+            label = names.get(s.class_id) or class_display_name(s.class_id)
         if label and s.section:
             label = f"{label} - {s.section}"
         out[s.student_id] = (s.full_name, label)
