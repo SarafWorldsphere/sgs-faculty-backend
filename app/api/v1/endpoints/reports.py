@@ -66,13 +66,26 @@ def get_report(
             rank=0,
         ))
 
+    # Only students who actually sat something are ranked. Ranking everyone
+    # meant that with no marks in the class every average_percent was 0, the
+    # sort fell through to roll_number, and the three students with a blank
+    # roll — the test users — collected rank 1, 2 and 3. The faculty screen
+    # put gold, silver and bronze medals on them above a table reading "0
+    # assessed" and "—" for every average.
+    #
+    # rank 0 is "not ranked", which the client already understands: it shows
+    # "—" for the rank and suppresses the medal when total_assessed is 0.
     rows.sort(key=lambda r: (-(r.average_percent or 0), r.roll_number))
-    for i, row in enumerate(rows, start=1):
-        row.rank = i
+    position = 0
+    for row in rows:
+        if row.total_assessed > 0:
+            position += 1
+            row.rank = position
+        else:
+            row.rank = 0
 
     # The header follows the class being reported on, not the teacher's primary
-    # one. class_name stays the raw id, as it always was — the frontend renders
-    # it as "Class {class_name}".
+    # one.
     option = next(
         (o for o in teacher_class_service.class_options(db, teacher) if o.class_id == class_id),
         None,
@@ -81,7 +94,18 @@ def get_report(
 
     return ReportResponse(
         teacher_id=tid,
-        class_name=str(class_id) if class_id else "8",
+        # The class's real name, not its id. This returned str(class_id), so
+        # the screen read "Class 34" for 8th Grade A — the internal key shown
+        # where a name belongs, and unrecognisable to a teacher. class_options
+        # above has already resolved the name from class_master; it was simply
+        # never used. class_display_name turns a bare number into "8th Grade"
+        # when a class has no name of its own.
+        class_name=(
+            option.class_name
+            if option and option.class_name
+            else teacher_class_service.class_display_name(class_id) if class_id
+            else ""
+        ),
         section=sections or teacher.section_1 or "A",
         total_students=len(students),
         total_assessments=total_assessments,
