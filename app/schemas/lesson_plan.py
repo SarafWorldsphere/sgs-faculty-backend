@@ -55,6 +55,13 @@ class LessonPlanSaveRequest(BaseModel):
     # stays visible only to the teacher who wrote it.
     classId: Optional[int] = None
     subjectId: Optional[int] = None
+    # syllabus_plan.plan_id — the chapter this plan was written for.
+    #
+    # Without it a subject's sub-topics are one undifferentiated pool: five
+    # lesson plans for five chapters become "24 sub-topics, 9 ticked", and no
+    # report can say which chapter is behind. Optional because a teacher may
+    # write a plan for a topic the syllabus does not list.
+    planId: Optional[int] = None
 
 
 class LessonPlanCompletionRequest(BaseModel):

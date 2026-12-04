@@ -162,7 +162,7 @@ def save_plan(
     # sub-topic list could not be built would be the wrong trade.
     items_saved = 0
     try:
-        items_saved = replace_items_for_plan(db, record)
+        items_saved = replace_items_for_plan(db, record, body.planId)
     except Exception:
         log.exception("Could not extract items for lesson plan %s", record.lesson_plan_id)
         db.rollback()
