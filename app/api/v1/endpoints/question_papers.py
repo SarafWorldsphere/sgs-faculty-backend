@@ -35,10 +35,37 @@ _LIVE = or_(TeacherQuestionPaper.record_status.is_(None),
 # ── schemas ───────────────────────────────────────────────────────────────────
 
 class QuestionPaperRequest(BaseModel):
+    """
+    What the Configure screen collects for a school paper.
+
+    The screen has been sending subject, classLevel, examType and chapterIds
+    for some time; this model declared only four fields, so pydantic dropped
+    the rest before anything could read them. The AI service, given no
+    subject and no class, answered from its own defaults — which is why
+    Mathematics for Class 11 came back as Science for Class 8 on a PT2
+    pattern. Nothing was wrong with the screen or the AI; the request was
+    narrowed in between.
+    """
     chapterId: int
     difficulty: str = "Medium"
-    totalMarks: int = 50
+    # float, not int. A blueprint total is 12.5 as often as it is 50, and an
+    # int here rejected the whole request with a 422 the teacher could not
+    # interpret.
+    totalMarks: float = 50
     questionType: str | None = None   # None = all question types
+
+    # Forwarded to the AI service, which names them exactly this way.
+    chapterIds: list[int] = []
+    title: Optional[str] = None
+    examType: Optional[str] = None
+    examCategory: Optional[str] = None
+    classLevel: Optional[str] = None
+    subject: Optional[str] = None
+    taughtTopics: Optional[list[str]] = None
+    difficultyMix: Optional[dict[str, int]] = None
+    blueprint: Optional[list[dict[str, Any]]] = None
+    minutes: Optional[int] = None
+    negativeMarking: Optional[bool] = None
 
 
 class CompetitivePaperRequest(BaseModel):
@@ -146,6 +173,17 @@ async def generate(
         total_marks=body.totalMarks,
         question_type=body.questionType,
         teacher=teacher,
+        chapter_ids=body.chapterIds,
+        title=body.title,
+        exam_type=body.examType,
+        exam_category=body.examCategory,
+        class_level=body.classLevel,
+        subject=body.subject,
+        taught_topics=body.taughtTopics,
+        difficulty_mix=body.difficultyMix,
+        blueprint=body.blueprint,
+        minutes=body.minutes,
+        negative_marking=body.negativeMarking,
     )
 
 

@@ -235,10 +235,33 @@ async def generate_lesson_plan(req, teacher) -> dict:
 async def generate_question_paper(
     chapter_id: int,
     difficulty: str,
-    total_marks: int,
+    total_marks: float,
     teacher,
     question_type: str | None = None,
+    chapter_ids: list[int] | None = None,
+    title: str | None = None,
+    exam_type: str | None = None,
+    exam_category: str | None = None,
+    class_level: str | None = None,
+    subject: str | None = None,
+    taught_topics: list[str] | None = None,
+    difficulty_mix: dict[str, int] | None = None,
+    blueprint: list[dict] | None = None,
+    minutes: int | None = None,
+    negative_marking: bool | None = None,
 ) -> dict:
+    """
+    Ask the AI service for a school paper.
+
+    The field names are the service's, taken from its own specification —
+    chapterIds, examType, examCategory, classLevel, subject, taughtTopics.
+    They are sent only when set, because the service falls back to its own
+    defaults for anything absent, and an explicit null is not the same as
+    saying nothing.
+
+    Subject and classLevel used not to be sent at all. The service then chose
+    for itself, and a Class 11 Mathematics paper came back as Class 8 Science.
+    """
     payload = {
         "chapterId": chapter_id,
         "difficulty": difficulty,
@@ -251,6 +274,24 @@ async def generate_question_paper(
         "syllabus": settings.SCHOOL_BOARD,
         "userInfo": _user_info(teacher),
     }
+    # Only what the teacher actually chose. Sending "subject": null would have
+    # the service fall back exactly as it does when the key is missing, but it
+    # also makes the request read as though a subject was chosen and was empty.
+    for key, value in (
+        ("chapterIds", chapter_ids or None),
+        ("title", title),
+        ("examType", exam_type),
+        ("examCategory", exam_category),
+        ("classLevel", class_level),
+        ("subject", subject),
+        ("taughtTopics", taught_topics or None),
+        ("difficultyMix", difficulty_mix),
+        ("blueprint", blueprint),
+        ("minutes", minutes),
+        ("negativeMarking", negative_marking),
+    ):
+        if value is not None:
+            payload[key] = value
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             r = await client.post(
