@@ -5,7 +5,17 @@ from fastapi import HTTPException, status
 
 from app.core.config import settings
 
-_TIMEOUT = 60.0
+# Generation is slow, and how slow scales with the size of the paper. An
+# 80-mark PT paper over three chapters measured 65.6s end to end — past the
+# 60s this used to allow, so a term exam or a PT1 failed on the clock while a
+# small class test passed. 180 covers a 100-mark paper with headroom.
+#
+# nginx in front has to agree. Its proxy_read_timeout defaults to 60s and
+# nothing overrides it in /etc/nginx/sites-enabled/staging.swais.in on the
+# proxy box, so raising only this value moves the failure rather than fixing
+# it: nginx closes the connection first and the teacher gets a 504 from the
+# proxy instead of an answer. Both have to be raised together.
+_TIMEOUT = 180.0
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
