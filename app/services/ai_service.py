@@ -113,19 +113,58 @@ def _class_section(teacher) -> str:
     return " ".join(parts)
 
 
-def _parse_lesson_plan(raw_text: str, header: dict, teacher) -> dict:
-    """
-    Convert the AI service's plain-text lesson plan into the structured dict
-    the printable form renders.
+# The fields the AI service sends per day, mapped onto our section keys.
+# It sends four of the seven the printed form has; outcomes, methodology and
+# assessment are not in its response at all, so those sections come back empty
+# until the AI service starts producing them.
+_DAY_FIELDS = ("objectives", "activities", "tlm", "homework")
 
-    The AI echoes a header block above `Learning objectives:` — teacher name,
-    designation, dates. That block is ignored. Those facts are ours: we know
-    who is logged in and what they asked for, and the AI has been observed
-    filling them with "Not specified" or inventing a designation. Only the
-    seven teaching sections are read out of the text.
+
+def _parse_lesson_plan(raw_plan, header: dict, teacher) -> dict:
     """
-    sections = {key: _bullets(_extract_section(raw_text, heading))
-                for key, heading in _SECTIONS}
+    Convert whatever the AI service returned into the structured dict the
+    printable form renders.
+
+    Two shapes, because the AI service changed under us. It used to answer
+    with a plain-text document under `lessonPlan`; it now answers with an
+    object — {chapter, total_days, days[]} — and each day carries its own
+    objectives, activities, tlm and homework.
+
+    Both are handled. The object is read directly rather than being flattened
+    back into text for the regex parser: _extract_section takes the *first*
+    match of a heading and stops at the next one, so a document repeating
+    "Learning objectives:" once per day would keep day one and drop the rest
+    without saying so.
+
+    For the text shape, the AI echoes a header block above
+    `Learning objectives:` — teacher name, designation, dates. That block is
+    ignored. Those facts are ours: we know who is logged in and what they
+    asked for, and the AI has been observed filling them with "Not specified"
+    or inventing a designation.
+    """
+    if isinstance(raw_plan, dict):
+        sections: dict[str, list[str]] = {key: [] for key, _ in _SECTIONS}
+        for day in raw_plan.get("days") or []:
+            if not isinstance(day, dict):
+                continue
+            day_no = day.get("day_no", "")
+            for key in _DAY_FIELDS:
+                value = day.get(key)
+                if not value:
+                    continue
+                text_value = str(value).strip()
+                if not text_value:
+                    continue
+                # Prefixed, because the form prints one list per section and
+                # a teacher reading "revise the water cycle" needs to know
+                # which period it belongs to.
+                sections[key].append(
+                    f"Day {day_no}: {text_value}" if day_no != "" else text_value
+                )
+    else:
+        raw_text = raw_plan or ""
+        sections = {key: _bullets(_extract_section(raw_text, heading))
+                    for key, heading in _SECTIONS}
 
     return {
         "title": f"Lesson Plan: {header['chapter']}" if header["chapter"] else "Lesson Plan",
@@ -226,10 +265,15 @@ async def generate_lesson_plan(req, teacher) -> dict:
             )
             r.raise_for_status()
             data = r.json()
-            raw_text = data.get("lessonPlan", "")
-            return _parse_lesson_plan(raw_text, header, teacher)
     except Exception as e:
         _ai_error(e)
+
+    # Deliberately outside the try. _ai_error maps anything that is not a
+    # timeout or an HTTP status to 502 "AI service unreachable", so with the
+    # parsing inside it every failure of ours was reported as the network
+    # being down — which is what sent us looking at AI_SERVICE_URL and
+    # connectivity while the service was answering 200 the whole time.
+    return _parse_lesson_plan(data.get("lessonPlan", ""), header, teacher)
 
 
 async def generate_question_paper(
