@@ -44,17 +44,47 @@ _LIVE = or_(TeacherClassMap.record_status.is_(None),
             TeacherClassMap.record_status != DELETED)
 
 
-def user_id_for(db: Session, teacher: TeacherMaster) -> Optional[int]:
-    """The teacher's id in sgs_users_masters, matched on email."""
+def user_ids_for(db: Session, teacher: TeacherMaster) -> List[int]:
+    """
+    Every id this teacher has in sgs_users_masters, matched on email.
+
+    Plural, because one person often has more than one row — the same email
+    registered under two roles. Sixteen teachers on the test school do,
+    including accounts with messages against them.
+
+    That mattered because the caller took the first row with no ORDER BY.
+    Which of the two came back was whatever the database felt like returning:
+    it happens to be the one with the messages today, and a change of plan
+    would silently empty a teacher's inbox with nothing to show for it.
+
+    Returning all of them removes the choice. They are the same verified
+    email, so a message addressed to any of those rows is addressed to this
+    teacher; there is no row here that could belong to someone else.
+
+    Ordered, so anything that does need to pick one picks the same one twice.
+    """
     email = (teacher.email_id or "").strip()
     if not email:
-        return None
-    row = (
+        return []
+    rows = (
         db.query(UserMaster.user_id)
         .filter(UserMaster.email_id.ilike(email))
-        .first()
+        .order_by(UserMaster.user_id)
+        .all()
     )
-    return row[0] if row else None
+    return [r[0] for r in rows]
+
+
+def user_id_for(db: Session, teacher: TeacherMaster) -> Optional[int]:
+    """
+    The teacher's primary id in sgs_users_masters.
+
+    The lowest, which is the oldest account and the one the data has settled
+    on. Kept for callers that genuinely need a single id; anything matching
+    *against* these ids should use user_ids_for and match on all of them.
+    """
+    ids = user_ids_for(db, teacher)
+    return ids[0] if ids else None
 
 
 def mapped_subject_ids(db: Session, teacher: TeacherMaster) -> List[int]:

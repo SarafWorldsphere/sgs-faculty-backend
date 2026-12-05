@@ -48,6 +48,10 @@ class AssignmentResult(Base):
     submitted_file_size  = Column(BigInteger, nullable=True)
     marks_obtained       = Column(Numeric, nullable=True)
     total_marks          = Column(Numeric, nullable=True)
+    # The teacher's feedback on this submission. The column has always been
+    # in the table; nothing in the code knew about it, so a teacher could see
+    # a student's work and had no way to say anything back about it.
+    remark               = Column(Text, nullable=True)
     created_datetime     = Column(DateTime, nullable=True)
     record_status        = Column(String(20), nullable=True)
     version_no           = Column(Integer, nullable=True)

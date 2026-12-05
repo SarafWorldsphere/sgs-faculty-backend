@@ -30,7 +30,7 @@ from app.schemas.conversation import (
     ConversationSummary,
 )
 from app.services.teacher_class_service import class_display_name
-from app.services.teacher_subjects import user_id_for
+from app.services.teacher_subjects import user_ids_for
 
 PARENT = "PARENT"
 TEACHER = "TEACHER"
@@ -64,11 +64,21 @@ def _student_labels(db: Session, student_ids) -> dict:
 
 
 def _for_teacher(db: Session, teacher: TeacherMaster):
-    """Base query: conversations addressed to this teacher. None if unresolvable."""
-    user_id = user_id_for(db, teacher)
-    if user_id is None:
+    """
+    Base query: conversations addressed to this teacher. None if unresolvable.
+
+    Matched against every user row sharing this teacher's email, not just one
+    of them. A teacher commonly has two — the same address registered under
+    two roles — and picking one meant a message sent to the other was never
+    seen. They are the same verified email, so all of them are this teacher.
+
+    None still means the email resolves to no user row at all, which is a
+    different thing from having no messages: that teacher cannot receive one.
+    """
+    user_ids = user_ids_for(db, teacher)
+    if not user_ids:
         return None
-    return db.query(Conversation).filter(Conversation.recipient_user_id == user_id)
+    return db.query(Conversation).filter(Conversation.recipient_user_id.in_(user_ids))
 
 
 def list_for_teacher(db: Session, teacher: TeacherMaster) -> ConversationListResponse:

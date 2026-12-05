@@ -308,10 +308,16 @@ async def generate_competitive_paper(req, teacher) -> dict:
     """
     A competitive paper — NMMS, an olympiad, a scholarship test.
 
-    The AI service has one paper endpoint, so this is that same call with the
-    pattern attached, not a second service. Everything the Configure screen
-    collected is forwarded: the service reads the fields it knows and ignores
-    the rest, which is what lets the screen ship ahead of the generator.
+    The AI service now has a competitive endpoint of its own,
+    /competitive/generate, and this calls it. It used to post to
+    /question-paper with the competitive pattern attached as extra fields —
+    which that endpoint ignored, so a competitive test came back following
+    the school PT pattern. The comment below used to say the service "has one
+    paper endpoint"; its published specification says otherwise.
+
+    examTarget is what the service keys on: IIT, NEET or CEAM. It is required
+    there, so a request without one is sent to the school endpoint instead
+    rather than rejected — a teacher who picked no target still gets a paper.
 
     totalMarks is deliberately not checked here. The service accepts a fixed
     set of totals and answers "Total marks must be valid." for anything else,
@@ -329,11 +335,14 @@ async def generate_competitive_paper(req, teacher) -> dict:
         "syllabus": settings.SCHOOL_BOARD,
         "userInfo": _user_info(teacher),
 
-        # The competitive pattern. Accepted by the service and, as far as we
-        # can tell from the outside, ignored by it today — an unknown field
-        # does not make it complain. Sent anyway, so the papers start
-        # following the pattern the day it reads them, with nothing to change
-        # on this side.
+        # The competitive pattern, in the names the service's specification
+        # uses. examTarget, subject, classLevel and contentType are the ones
+        # it requires; the rest it reads where it knows them.
+        "examTarget": req.examTarget,
+        "contentType": "Exam",
+        "topic": req.subject,
+        "taughtTopics": [],
+        "examDifficulty": req.difficulty,
         "examType": req.examType,
         "examTarget": req.examTarget,
         "chapterIds": req.chapterIds,
@@ -346,10 +355,14 @@ async def generate_competitive_paper(req, teacher) -> dict:
         "questionCount": req.questionCount,
         "marksEach": req.marksEach,
     }
+    # The competitive endpoint when a target was chosen, the school one
+    # otherwise — /competitive/generate requires examTarget.
+    path = ("/api/v1/ai/teacher/competitive/generate" if req.examTarget
+            else "/api/v1/ai/teacher/question-paper")
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             r = await client.post(
-                f"{settings.AI_SERVICE_URL}/api/v1/ai/teacher/question-paper",
+                f"{settings.AI_SERVICE_URL}{path}",
                 json=payload,
             )
             r.raise_for_status()
@@ -550,6 +563,40 @@ async def content_search(subject: str, keyword: str, teacher) -> dict:
                 f"{settings.AI_SERVICE_URL}/api/v1/ai/teacher/content-search",
                 json=payload,
             )
+            r.raise_for_status()
+            return r.json()
+    except Exception as e:
+        _ai_error(e)
+
+
+async def rewrite_or_replace_question(req, teacher) -> dict:
+    """
+    Rewrite one question, or replace it with a different one.
+
+    Two actions, one endpoint, because that is how the AI service models it:
+    "rewrite" reworks the question it is given, "replace" asks for a fresh one
+    on the same topic. The service names the field `action` and requires
+    `question` when rewriting — replacing has nothing to rework.
+    """
+    payload = {
+        "action": req.action,
+        "question": req.question,
+        "type": req.type,
+        "marks": req.marks,
+        "section": req.section,
+        "difficulty": req.difficulty,
+        "classLevel": req.classLevel,
+        "subject": req.subject,
+        "chapterId": req.chapterId,
+        "chapterName": req.chapterName,
+        "instruction": req.instruction,
+        "userInfo": _user_info(teacher),
+    }
+    path = ("/api/v1/ai/teacher/question-paper/rewrite" if req.action == "rewrite"
+            else "/api/v1/ai/teacher/question-paper/replace")
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            r = await client.post(f"{settings.AI_SERVICE_URL}{path}", json=payload)
             r.raise_for_status()
             return r.json()
     except Exception as e:

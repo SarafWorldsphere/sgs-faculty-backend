@@ -31,6 +31,22 @@ class AssignmentStudentRow(BaseModel):
     submitted_file_size: int | None = None
     marks_obtained: float | None = None
     total_marks: float | None = None
+    # The teacher's feedback, so reopening the review shows what was written
+    # last time rather than an empty box.
+    remark: str | None = None
+
+
+class SubmissionReview(BaseModel):
+    """What a teacher records against one student's submission."""
+    marks_obtained: float | None = None
+    remark: str | None = None
+
+    @field_validator("marks_obtained")
+    @classmethod
+    def _not_negative(cls, v):
+        if v is not None and v < 0:
+            raise ValueError("Marks cannot be negative")
+        return v
 
 
 class AssignmentStudentsResponse(BaseModel):

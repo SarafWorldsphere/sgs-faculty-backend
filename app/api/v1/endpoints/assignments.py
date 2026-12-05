@@ -1,13 +1,14 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.api.deps import get_active_class_id, get_current_teacher
 from app.models.teacher import TeacherMaster
 from app.schemas.assignment import (
-    AssignmentListResponse, AssignmentCreate, AssignmentOut, AssignmentStudentsResponse,
+    AssignmentListResponse, AssignmentCreate, AssignmentOut, AssignmentStudentRow,
+    AssignmentStudentsResponse, SubmissionReview,
 )
 from app.services import assignment_service
 
@@ -57,3 +58,81 @@ def assignment_students(
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Assignment not found")
     return result
+
+
+@router.get("/{assignment_id}/submissions/{student_id}/file")
+def submission_file(
+    assignment_id: int,
+    student_id: int,
+    class_id: Optional[int] = Depends(get_active_class_id),
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """
+    Download what one student turned in.
+
+    Declared per student rather than per assignment on purpose: the file is a
+    bytea blob, and an endpoint that returned a whole class's submissions
+    would load every one of them into memory at once.
+
+    inline, not attachment — a teacher marking thirty papers wants them to
+    open in the browser, not land thirty times in Downloads.
+    """
+    found = assignment_service.get_submission_file(db, class_id, assignment_id, student_id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Submission not found")
+
+    content, row = found
+    if content is None:
+        # The row exists but holds no file — they submitted text or a link.
+        # Saying "no file" is more use than a 404 that reads as "no student".
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This submission has no file attached")
+
+    name = row.submitted_file_name or f"submission-{student_id}"
+    return Response(
+        content=content,
+        media_type=row.submitted_file_type or "application/octet-stream",
+        headers={
+            # The filename is quoted and stripped of quotes and newlines: it
+            # came from an upload, and a crafted name could otherwise inject
+            # a second header.
+            "Content-Disposition":
+                f'inline; filename="{name.replace(chr(34), "").replace(chr(10), "").replace(chr(13), "")}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.patch("/{assignment_id}/submissions/{student_id}", response_model=AssignmentStudentRow)
+def review_submission(
+    assignment_id: int,
+    student_id: int,
+    body: SubmissionReview,
+    class_id: Optional[int] = Depends(get_active_class_id),
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    """Record marks and feedback for one student's submission."""
+    try:
+        row = assignment_service.save_submission_review(
+            db, class_id, assignment_id, student_id,
+            body.marks_obtained, body.remark,
+        )
+    except ValueError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
+
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Submission not found")
+
+    return AssignmentStudentRow(
+        student_id=row.student_id,
+        status=row.status,
+        submitted_at=row.submitted_at,
+        submission_text=row.submission_text,
+        submission_link=row.submission_link,
+        submitted_file_name=row.submitted_file_name,
+        submitted_file_size=row.submitted_file_size,
+        marks_obtained=float(row.marks_obtained) if row.marks_obtained is not None else None,
+        total_marks=float(row.total_marks) if row.total_marks is not None else None,
+        remark=row.remark,
+    )

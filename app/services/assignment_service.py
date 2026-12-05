@@ -11,7 +11,7 @@ assignments by joining results on student_id rather than guessing from class_id.
 
 from datetime import datetime
 from typing import List
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from app.models.assignment import AssignmentMaster, AssignmentResult
@@ -207,6 +207,7 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
             submitted_file_size=r.submitted_file_size,
             marks_obtained=float(r.marks_obtained) if r.marks_obtained is not None else None,
             total_marks=float(r.total_marks) if r.total_marks is not None else None,
+            remark=r.remark,
         )
         for r, s in rows
     ]
@@ -217,3 +218,88 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
         total=len(students),
         submitted_count=sum(1 for x in students if x.submitted_at is not None),
     )
+
+
+def _submission_row(db: Session, class_id, assignment_id: int, student_id: int):
+    """
+    One student's submission, confirmed to belong to the class being viewed.
+
+    The class check is on the assignment, not the result: a result row alone
+    says nothing about who may see it, so without joining back to the
+    assignment a teacher could read another class's submission by changing the
+    id in the URL.
+    """
+    return (
+        db.query(AssignmentResult)
+        .join(AssignmentMaster,
+              AssignmentMaster.assignment_id == AssignmentResult.assignment_id)
+        .filter(
+            AssignmentResult.assignment_id == assignment_id,
+            AssignmentResult.student_id == student_id,
+            AssignmentMaster.class_id == class_id,
+        )
+        .first()
+    )
+
+
+def get_submission_file(db: Session, class_id, assignment_id: int, student_id: int):
+    """
+    The bytes a student turned in, with the name and type to serve them under.
+
+    Returns None when there is no such submission, and (None, row) when the
+    row exists but holds no file — the caller tells those apart, because "no
+    such student" and "that student submitted text, not a file" are different
+    answers to give a teacher.
+
+    The blob is read here and only here. It is deliberately not mapped on the
+    model, so listing a class of submissions can never drag forty files into
+    memory; this fetches exactly one, by column, for one row.
+    """
+    row = _submission_row(db, class_id, assignment_id, student_id)
+    if row is None:
+        return None
+
+    content = db.execute(
+        text("""
+            SELECT submitted_file_content
+              FROM public.sgs_assignment_results
+             WHERE assignment_result_id = :rid
+        """),
+        {"rid": row.assignment_result_id},
+    ).scalar()
+
+    if content is None:
+        return (None, row)
+    return (bytes(content), row)
+
+
+def save_submission_review(db: Session, class_id, assignment_id: int,
+                           student_id: int, marks, remark):
+    """
+    Record the teacher's marks and feedback against one submission.
+
+    Both are optional and set independently: clearing the marks box should not
+    wipe feedback that was written earlier, and vice versa. A field is only
+    written when the caller actually sent it.
+    """
+    row = _submission_row(db, class_id, assignment_id, student_id)
+    if row is None:
+        return None
+
+    if marks is not None:
+        # The assignment's own total is the ceiling. Without this a slip of
+        # the keyboard — 95 instead of 9.5 — is stored and then shown to the
+        # student as their result.
+        if row.total_marks is not None and marks > float(row.total_marks):
+            raise ValueError(
+                f"Marks cannot exceed the total of {float(row.total_marks):g}"
+            )
+        row.marks_obtained = marks
+
+    if remark is not None:
+        cleaned = remark.strip()
+        row.remark = cleaned or None
+
+    db.commit()
+    db.refresh(row)
+    return row

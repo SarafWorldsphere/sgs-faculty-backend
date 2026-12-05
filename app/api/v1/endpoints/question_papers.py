@@ -23,7 +23,9 @@ from app.api.deps import get_current_teacher
 from app.db.session import get_db
 from app.models.question_paper import TeacherQuestionPaper
 from app.models.teacher import TeacherMaster
-from app.services.ai_service import generate_competitive_paper, generate_question_paper
+from app.services.ai_service import (
+    generate_competitive_paper, generate_question_paper, rewrite_or_replace_question,
+)
 
 router = APIRouter(prefix="/question-papers", tags=["question-papers"])
 
@@ -94,6 +96,27 @@ class CompetitivePaperRequest(BaseModel):
     negativeMarking: Optional[bool] = None
     questionCount: Optional[int] = None
     marksEach: Optional[int] = None
+
+
+class QuestionRewriteRequest(BaseModel):
+    """
+    One question to rework or swap out.
+
+    action is "rewrite" (rework the question given) or "replace" (a fresh one
+    on the same topic). The question text is required for a rewrite and not
+    for a replace, which is the only difference the service cares about.
+    """
+    action: str = "rewrite"
+    question: Optional[str] = None
+    type: Optional[str] = None
+    marks: Optional[float] = None
+    section: Optional[str] = None
+    difficulty: Optional[str] = None
+    classLevel: Optional[str] = None
+    subject: Optional[str] = None
+    chapterId: Optional[int] = None
+    chapterName: Optional[str] = None
+    instruction: Optional[str] = None
 
 
 class QuestionPaperSave(BaseModel):
@@ -246,6 +269,61 @@ def list_papers(
         .all()
     )
     return QuestionPaperListResponse(papers=[_summary(p) for p in papers], total=len(papers))
+
+
+@router.get("/capabilities")
+def capabilities():
+    """
+    What this deployment can generate.
+
+    Declared above /{paper_id} deliberately. FastAPI matches in declaration
+    order, so with the dynamic route first a GET of /capabilities was read as
+    a paper id, failed to parse "capabilities" as an int, and answered 422 —
+    an error about a malformed id for a request that had no id in it.
+
+    Static rather than derived: these are the question types the review screen
+    knows how to render, not something the database can answer. When the AI
+    service learns a new one, this list and the renderer change together.
+    """
+    return {
+        "questionTypes": [
+            {"id": "mcq", "label": "Multiple choice", "aiGenerated": True},
+            {"id": "truefalse", "label": "True or false", "aiGenerated": True},
+            {"id": "short", "label": "Short answer", "aiGenerated": True},
+            {"id": "long", "label": "Long answer", "aiGenerated": True},
+            {"id": "fill", "label": "Fill in the blanks", "aiGenerated": True},
+            {"id": "match", "label": "Match the following", "aiGenerated": False},
+        ],
+        "actions": {"rewrite": True, "replace": True, "writeYourOwn": True},
+        "decimalMarks": True,
+    }
+
+
+@router.post("/question")
+async def rewrite_question(
+    body: QuestionRewriteRequest,
+    teacher: TeacherMaster = Depends(get_current_teacher),
+):
+    """
+    Rewrite or replace a single question.
+
+    The review screen has had Rewrite and Replace buttons for some time and
+    there was no route behind them, so both answered 405. The AI service has
+    had the endpoint throughout.
+    """
+    action = (body.action or "").strip().lower()
+    if action not in {"rewrite", "replace"}:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            'action must be "rewrite" or "replace"',
+        )
+    if action == "rewrite" and not (body.question or "").strip():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "A question is required to rewrite. Use replace to ask for a new one.",
+        )
+    body.action = action
+    return await rewrite_or_replace_question(body, teacher)
 
 
 @router.get("/{paper_id}", response_model=QuestionPaperOut)
