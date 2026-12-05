@@ -123,11 +123,22 @@ def _class_section(teacher) -> str:
     return " ".join(parts)
 
 
-# The fields the AI service sends per day, mapped onto our section keys.
-# It sends four of the seven the printed form has; outcomes, methodology and
-# assessment are not in its response at all, so those sections come back empty
-# until the AI service starts producing them.
-_DAY_FIELDS = ("objectives", "activities", "tlm", "homework")
+# The fields the AI service sends per day. They are named exactly as our
+# section keys, so the mapping is the name itself.
+#
+# It sent only four of these at first — objectives, activities, tlm and
+# homework — and the printed form's other three rows came back empty. The AI
+# service now produces all seven. Anything it stops sending simply yields an
+# empty section rather than an error, so this list can stay ahead of it.
+_DAY_FIELDS = (
+    "objectives",
+    "outcomes",
+    "methodology",
+    "tlm",
+    "activities",
+    "assessment",
+    "homework",
+)
 
 
 def _parse_lesson_plan(raw_plan, header: dict, teacher) -> dict:
