@@ -294,7 +294,20 @@ async def generate_lesson_plan(req, teacher) -> dict:
     # parsing inside it every failure of ours was reported as the network
     # being down — which is what sent us looking at AI_SERVICE_URL and
     # connectivity while the service was answering 200 the whole time.
-    return _parse_lesson_plan(data.get("lessonPlan", ""), header, teacher)
+    raw_plan = data.get("lessonPlan", "")
+
+    # The lesson-planner screen does not send a subject, so header["subject"]
+    # falls back to the teacher's own subject_name — which is wrong for a
+    # teacher who takes more than one. The AI service resolves the subject
+    # from the chapter itself and returns it, so prefer that when the caller
+    # did not specify one. An explicit req.subject still wins, and "general"
+    # is the AI service's own placeholder rather than a real subject.
+    if not req.subject and isinstance(raw_plan, dict):
+        db_subject = str(raw_plan.get("subject") or "").strip()
+        if db_subject and db_subject.lower() != "general":
+            header["subject"] = db_subject
+
+    return _parse_lesson_plan(raw_plan, header, teacher)
 
 
 async def generate_question_paper(
