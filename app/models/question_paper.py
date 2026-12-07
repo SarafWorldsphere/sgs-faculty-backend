@@ -7,7 +7,7 @@ stored — `paper_text` for printing and assigning as-is, `questions` for the
 structured UI once the AI returns it. Either may be NULL, never both.
 """
 
-from sqlalchemy import Column, BigInteger, Integer, String, Text, DateTime, ForeignKey
+from sqlalchemy import Column, BigInteger, Integer, Numeric, String, Text, DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
@@ -31,7 +31,7 @@ class TeacherQuestionPaper(Base):
     title         = Column(String(255), nullable=False)
     subject       = Column(String(150), nullable=True)
     difficulty    = Column(String(20), nullable=True)
-    total_marks   = Column(Integer, nullable=True)
+    total_marks   = Column(Numeric(6, 2), nullable=True)   # a paper can total 12.5
     question_type = Column(String(30), nullable=True)   # MCQ / True/False / Short Answer / NULL = mixed
     paper_text    = Column(Text, nullable=True)
     questions     = Column(JSONB, nullable=True)

@@ -124,7 +124,7 @@ class QuestionPaperSave(BaseModel):
     chapterId: Optional[int] = None
     subject: Optional[str] = None
     difficulty: Optional[str] = None
-    totalMarks: Optional[int] = None
+    totalMarks: Optional[float] = None   # 12.5 is a valid paper total
     questionType: Optional[str] = None
     # One of these must be present — whichever shape the AI produced.
     paperText: Optional[str] = None
@@ -144,7 +144,7 @@ class QuestionPaperSummary(BaseModel):
     title: str
     subject: Optional[str] = None
     difficulty: Optional[str] = None
-    total_marks: Optional[int] = None
+    total_marks: Optional[float] = None
     question_type: Optional[str] = None
     question_count: Optional[int] = None
     created_at: Optional[datetime] = None
