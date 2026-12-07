@@ -292,6 +292,9 @@ def capabilities():
             {"id": "short", "label": "Short answer", "aiGenerated": True},
             {"id": "long", "label": "Long answer", "aiGenerated": True},
             {"id": "fill", "label": "Fill in the blanks", "aiGenerated": True},
+            # Needs the AI service prompt to allow "One Word Answer" as a type;
+            # until then it labels these "Short Answer" and the slots stay blank.
+            {"id": "oneword", "label": "One word answer", "aiGenerated": True},
             {"id": "match", "label": "Match the following", "aiGenerated": False},
         ],
         "actions": {"rewrite": True, "replace": True, "writeYourOwn": True},
