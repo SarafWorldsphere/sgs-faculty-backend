@@ -113,14 +113,15 @@ def _split_class_section(value: str) -> tuple[str, str]:
     return text, ""
 
 
-def _class_section(teacher) -> str:
-    """`Class 8 A` — the two columns the form prints as one field."""
-    parts = []
-    if teacher.class_id:
-        parts.append(f"Class {teacher.class_id}")
-    if teacher.section_1:
-        parts.append(teacher.section_1)
-    return " ".join(parts)
+def _class_level_section(teacher, class_row) -> tuple[str, str]:
+    """
+    ("8th Grade", "A") from sgs_class_master. class_id is a row id, not a
+    class: printing it gave "Class 25 B" on the form and sent "Class 25" to
+    the AI. With no master row, leave the level blank rather than invent one.
+    """
+    level = (class_row.class_name or "").strip() if class_row else ""
+    section = ((class_row.section_name if class_row else None) or teacher.section_1 or "").strip()
+    return level, section
 
 
 # The fields the AI service sends per day. They are named exactly as our
@@ -227,17 +228,19 @@ async def _chat(message: str, target_language: str, teacher) -> str:
 
 # ── Public functions ──────────────────────────────────────────────────────────
 
-async def generate_lesson_plan(req, teacher) -> dict:
+async def generate_lesson_plan(req, teacher, class_row=None) -> dict:
     """
     `req` is a LessonPlanGenerateRequest. Header fields fall back to the
     teacher's own record, so the frontend only has to send what was overridden
-    on the form.
+    on the form. `class_row` is the sgs_class_master row for the class picked
+    in the header (or the teacher's primary class).
     """
+    class_level, class_sec = _class_level_section(teacher, class_row)
     header = {
         "school_name":          req.schoolName or settings.SCHOOL_NAME,
         "teacher_name":         teacher.full_name or "",
         "designation":          req.designation or teacher.role or "Teacher",
-        "class_section":        req.classSection or _class_section(teacher),
+        "class_section":        req.classSection or " - ".join(p for p in (class_level, class_sec) if p),
         "subject":              req.subject or teacher.subject_name or "",
         "chapter":              req.chapter,
         "no_of_periods":        req.noOfPeriods,
@@ -255,8 +258,7 @@ async def generate_lesson_plan(req, teacher) -> dict:
     if req.classSection:
         level, section = _split_class_section(req.classSection)
     else:
-        level = f"Class {teacher.class_id}" if teacher.class_id else ""
-        section = teacher.section_1 or ""
+        level, section = class_level, class_sec
 
     def _or_unspecified(v):
         # Her handler defaults absent fields to this; sending "" would print "".

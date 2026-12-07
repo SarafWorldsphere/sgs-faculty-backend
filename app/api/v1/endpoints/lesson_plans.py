@@ -4,8 +4,11 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_teacher
+from typing import Optional
+
+from app.api.deps import get_active_class_id, get_current_teacher
 from app.db.session import get_db
+from app.models.class_master import ClassMaster
 from app.models.lesson_plan import TeacherLessonPlan
 from app.models.teacher import TeacherMaster
 from app.schemas.lesson_plan import (
@@ -24,6 +27,8 @@ router = APIRouter(prefix="/lesson-plans", tags=["lesson-plans"])
 async def generate(
     body: LessonPlanGenerateRequest,
     teacher: TeacherMaster = Depends(get_current_teacher),
+    class_id: Optional[int] = Depends(get_active_class_id),
+    db: Session = Depends(get_db),
 ):
     """Call the AI service and return a structured lesson plan."""
     if not body.chapter:
@@ -31,7 +36,15 @@ async def generate(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="topic is required",
         )
-    return await generate_lesson_plan(body, teacher)
+    # The class picked in the header, by name — class_id alone printed as
+    # "Class 25". Released before the AI call so the session is not held
+    # idle-in-transaction for the whole generation.
+    # Detached first, as get_current_teacher does: rollback would expire it.
+    class_row = db.get(ClassMaster, class_id) if class_id else None
+    if class_row is not None:
+        db.expunge(class_row)
+    db.rollback()
+    return await generate_lesson_plan(body, teacher, class_row)
 
 
 @router.get("", response_model=LessonPlanListResponse)
