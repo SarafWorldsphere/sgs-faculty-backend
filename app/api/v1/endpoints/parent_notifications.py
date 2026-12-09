@@ -29,7 +29,7 @@ from app.models.parent_notification import (
 )
 from app.models.student import StudentMaster
 from app.models.teacher import TeacherMaster
-from app.services import student_service
+from app.services import student_service, teacher_class_service
 
 router = APIRouter(prefix="/parent-notifications", tags=["parent-notifications"])
 
@@ -98,7 +98,7 @@ def send_notification(
     `class_id` picks which of the teacher's classes the child is in; it is
     checked against their assignments before we get here."""
     student = (
-        student_service.roll_query(db, class_id)
+        student_service.roll_query(db, class_id, teacher_class_service.sections_for(db, teacher, class_id))
         .filter(StudentMaster.student_id == body.student_id)
         .first()
     )

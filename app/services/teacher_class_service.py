@@ -50,6 +50,29 @@ def assigned_rows(db: Session, teacher: TeacherMaster) -> list[TeacherClassMap]:
     )
 
 
+def sections_for(db: Session, teacher: TeacherMaster, class_id) -> list[str] | None:
+    """
+    The sections of `class_id` this teacher takes, upper-cased, or None when
+    none are recorded (then the roll is not narrowed — the old behaviour).
+
+    A class row can hold several sections ("9th Grade" = A,B,C,D). Filtering the
+    roll by class alone then showed a 9th A teacher every 9th student; these
+    sections narrow it to the teacher's own.
+    """
+    if not class_id:
+        return None
+    sections = {
+        row.section.strip().upper()
+        for row in assigned_rows(db, teacher)
+        if row.class_id == class_id and row.section and row.section.strip()
+    }
+    if teacher.class_id == class_id:
+        for s in (teacher.section_1, teacher.section_2):
+            if s and s.strip():
+                sections.add(s.strip().upper())
+    return sorted(sections) or None
+
+
 def allowed_class_ids(db: Session, teacher: TeacherMaster) -> set[int]:
     """
     Every class this teacher may read. The primary assignment counts even when

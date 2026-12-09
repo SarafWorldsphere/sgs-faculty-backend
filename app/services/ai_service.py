@@ -113,13 +113,17 @@ def _split_class_section(value: str) -> tuple[str, str]:
     return text, ""
 
 
-def _class_level_section(teacher, class_row) -> tuple[str, str]:
+def _class_level_section(teacher, class_row, sections=None) -> tuple[str, str]:
     """
     ("8th Grade", "A") from sgs_class_master. class_id is a row id, not a
     class: printing it gave "Class 25 B" on the form and sent "Class 25" to
     the AI. With no master row, leave the level blank rather than invent one.
     """
     level = (class_row.class_name or "").strip() if class_row else ""
+    # The teacher's own sections first: a class row may hold all of them
+    # ("A,B,C,D"), which is the class, not this teacher.
+    if sections:
+        return level, ", ".join(sections)
     section = ((class_row.section_name if class_row else None) or teacher.section_1 or "").strip()
     return level, section
 
@@ -228,14 +232,14 @@ async def _chat(message: str, target_language: str, teacher) -> str:
 
 # ── Public functions ──────────────────────────────────────────────────────────
 
-async def generate_lesson_plan(req, teacher, class_row=None) -> dict:
+async def generate_lesson_plan(req, teacher, class_row=None, sections=None) -> dict:
     """
     `req` is a LessonPlanGenerateRequest. Header fields fall back to the
     teacher's own record, so the frontend only has to send what was overridden
     on the form. `class_row` is the sgs_class_master row for the class picked
     in the header (or the teacher's primary class).
     """
-    class_level, class_sec = _class_level_section(teacher, class_row)
+    class_level, class_sec = _class_level_section(teacher, class_row, sections)
     header = {
         "school_name":          req.schoolName or settings.SCHOOL_NAME,
         "teacher_name":         teacher.full_name or "",

@@ -32,7 +32,7 @@ def get_class_context(
     class_name = (cls.class_name if cls and cls.class_name else _class_display(class_id))
 
     # Same filter as the Students tab — see student_service.
-    total_students = student_service.roll_count(db, class_id)
+    total_students = student_service.roll_count(db, class_id, teacher_class_service.sections_for(db, teacher, class_id))
     return class_name, total_students
 
 

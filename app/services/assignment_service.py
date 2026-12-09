@@ -23,7 +23,7 @@ from app.models.user import UserMaster
 from app.schemas.assignment import (
     AssignmentOut, AssignmentCreate, AssignmentStudentRow, AssignmentStudentsResponse,
 )
-from app.services import student_service
+from app.services import student_service, teacher_class_service
 
 STATUS_ASSIGNED = "assigned"
 
@@ -115,14 +115,14 @@ def _resolve_user_id(db: Session, teacher: TeacherMaster):
     return user.user_id if user else None
 
 
-def _resolve_targets(db: Session, class_id, requested: list[int] | None) -> list[int]:
+def _resolve_targets(db: Session, class_id, requested: list[int] | None, sections: list[str] | None = None) -> list[int]:
     """
     The student ids this assignment goes to. Empty request = the whole roll of
     the class being assigned. Any requested id not on that roll is rejected
     outright — a teacher can only assign work to a class they are assigned to,
     and only to children in it.
     """
-    roll = {sid for (sid,) in student_service.roll_query(db, class_id)
+    roll = {sid for (sid,) in student_service.roll_query(db, class_id, sections)
                                             .with_entities(StudentMaster.student_id).all()}
     if not requested:
         return sorted(roll)
@@ -136,7 +136,7 @@ def create_assignment(
     db: Session, teacher: TeacherMaster, class_id, payload: AssignmentCreate
 ) -> AssignmentOut:
     """Create an assignment and record who it went to (Assign-work modal)."""
-    targets = _resolve_targets(db, class_id, payload.student_ids)
+    targets = _resolve_targets(db, class_id, payload.student_ids, teacher_class_service.sections_for(db, teacher, class_id))
     assigned_by = _resolve_user_id(db, teacher)
     now = datetime.utcnow()
 

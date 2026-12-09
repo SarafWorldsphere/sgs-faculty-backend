@@ -25,7 +25,7 @@ def get_report(
     # student_service. This used to filter on class_id alone, so inactive and
     # deleted students were counted here but nowhere else.
     students = (
-        student_service.roll_query(db, class_id)
+        student_service.roll_query(db, class_id, teacher_class_service.sections_for(db, teacher, class_id))
         .order_by(StudentMaster.roll_no)
         .all()
     )

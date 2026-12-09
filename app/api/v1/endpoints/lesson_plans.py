@@ -18,6 +18,7 @@ from app.schemas.lesson_plan import (
     LessonPlanListResponse,
     LessonPlanOut,
 )
+from app.services import teacher_class_service
 from app.services.ai_service import generate_lesson_plan
 
 router = APIRouter(prefix="/lesson-plans", tags=["lesson-plans"])
@@ -41,10 +42,11 @@ async def generate(
     # idle-in-transaction for the whole generation.
     # Detached first, as get_current_teacher does: rollback would expire it.
     class_row = db.get(ClassMaster, class_id) if class_id else None
+    sections = teacher_class_service.sections_for(db, teacher, class_id)
     if class_row is not None:
         db.expunge(class_row)
     db.rollback()
-    return await generate_lesson_plan(body, teacher, class_row)
+    return await generate_lesson_plan(body, teacher, class_row, sections)
 
 
 @router.get("", response_model=LessonPlanListResponse)

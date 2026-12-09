@@ -26,7 +26,7 @@ from app.models.class_master import ClassMaster
 from app.models.exam import ExamMaster
 from app.models.student import StudentMaster
 from app.models.teacher import TeacherMaster
-from app.services import student_service
+from app.services import student_service, teacher_class_service
 
 ACTIVE = "Active"
 
@@ -35,9 +35,9 @@ class RollError(ValueError):
     """A mark was submitted for a student who is not on this class's roll."""
 
 
-def _roll(db: Session, class_id) -> dict[int, StudentMaster]:
+def _roll(db: Session, class_id, sections: list[str] | None = None) -> dict[int, StudentMaster]:
     """The students a mark may be recorded against, keyed by id."""
-    return {s.student_id: s for s in student_service.roll_query(db, class_id).all()}
+    return {s.student_id: s for s in student_service.roll_query(db, class_id, sections).all()}
 
 
 def roll_for(db: Session, class_id) -> dict[int, StudentMaster]:
@@ -77,7 +77,7 @@ def create_assessment_with_marks(
     db: Session, teacher: TeacherMaster, class_id, payload
 ) -> Assessment:
     """Record a test and every student's mark on it, in one transaction."""
-    roll = _roll(db, class_id)
+    roll = _roll(db, class_id, teacher_class_service.sections_for(db, teacher, class_id))
 
     strangers = [m.student_id for m in payload.marks if m.student_id not in roll]
     if strangers:
