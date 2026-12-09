@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_active_class_id, get_current_teacher
 from app.db.session import get_db
 from app.models.teacher import TeacherMaster
-from app.models.chapter import SgsChapterContent
+from app.models.file_storage import ENTITY_CHAPTER_STUDY_MATERIAL, FileStorageMetadata
 from app.models.chapter_master import ChapterMaster
 from app.models.class_master import ClassMaster
 from app.models.subject import SubjectMaster
@@ -35,6 +35,23 @@ def _serialise(master: ChapterMaster, has_content: bool, where: dict | None = No
         "class_id":      where.get("class_id"),
         "class_name":    where.get("class_name"),
     }
+
+
+def _chapters_with_material(db: Session, chapter_ids: list) -> set:
+    """Chapter ids that have at least one active study-material file."""
+    if not chapter_ids:
+        return set()
+    rows = (
+        db.query(FileStorageMetadata.entity_id)
+        .filter(
+            FileStorageMetadata.entity_type == ENTITY_CHAPTER_STUDY_MATERIAL,
+            FileStorageMetadata.entity_id.in_(chapter_ids),
+            (FileStorageMetadata.record_status.is_(None)) | (FileStorageMetadata.record_status == "Active"),
+        )
+        .distinct()
+        .all()
+    )
+    return {r[0] for r in rows}
 
 
 @router.get("")
@@ -98,21 +115,11 @@ def get_chapters(
         .all()
     )
 
-    # One query for which of these actually have readable content, so the list
-    # can flag it without N round trips.
+    # Which of these have study material (a PDF in sgs_file_storage_metadata),
+    # in one query. Chapters come only from sgs_chapter_master now; the faculty
+    # backend no longer reads sgs_chapter_content.
     ids = [m.chapter_id for m in masters]
-    with_content = set()
-    if ids:
-        rows = (
-            db.query(SgsChapterContent.chapter_id)
-            .filter(
-                SgsChapterContent.chapter_id.in_(ids),
-                SgsChapterContent.is_active == True,
-                SgsChapterContent.record_status == "Active",
-            )
-            .all()
-        )
-        with_content = {r[0] for r in rows}
+    with_content = _chapters_with_material(db, ids)
 
     # Subject and class names for the chapters in hand — two queries, not one
     # per row. Without these the frontend has ids and nothing a teacher can
@@ -155,7 +162,7 @@ def get_chapter(
     teacher: TeacherMaster = Depends(get_current_teacher),
     db: Session = Depends(get_db),
 ):
-    """Return a single chapter's full text content for the reading view."""
+    """Return a single chapter for the reading view (its PDFs are fetched separately)."""
     master = db.query(ChapterMaster).filter(ChapterMaster.chapter_id == chapter_id).first()
     if not master:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chapter not found")
@@ -165,31 +172,12 @@ def get_chapter(
     if master.subject_id not in allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your subject")
 
-    row = (
-        db.query(SgsChapterContent)
-        .filter(
-            SgsChapterContent.chapter_id == chapter_id,
-            SgsChapterContent.is_active == True,
-            SgsChapterContent.record_status == "Active",
-        )
-        .first()
-    )
-
-    # The chapter exists but nobody has uploaded its text yet. That is a
-    # content gap, not a missing chapter — 404 here made the UI look broken.
-    if not row:
-        return {
-            "chapter_id":    master.chapter_id,
-            "chapter_name":  master.chapter_name,
-            "content_title": master.chapter_name,
-            "content":       "",
-            "has_content":   False,
-        }
-
+    # No text column any more: the reading view shows the chapter's study
+    # material PDFs (it fetches them when `content` is empty).
     return {
-        "chapter_id":    row.chapter_id,
-        "chapter_name":  row.chapter_name,
-        "content_title": row.content_title,
-        "content":       row.full_text_content or "",
-        "has_content":   bool(row.full_text_content),
+        "chapter_id":    master.chapter_id,
+        "chapter_name":  master.chapter_name,
+        "content_title": master.chapter_name,
+        "content":       "",
+        "has_content":   master.chapter_id in _chapters_with_material(db, [master.chapter_id]),
     }
