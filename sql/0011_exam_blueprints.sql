@@ -89,7 +89,7 @@ VALUES
     ('ct',          'Class test (CT)',    'class test',       '12.5 marks · 1–2 chapters',  12.5,  30, 'school',      'CT',     NULL, 2),
     ('pt',          'Periodic test (PT)', 'periodic test',    '50 marks · 2–3 chapters',    50.0,  60, 'school',      NULL,
         '["PT-1","PT-2","PT-3","PT-4"]'::jsonb, 3),
-    ('term',        'Term exam',          'term exam',        '80 marks · full syllabus',   80.0, 150, 'school',      'Term',   NULL, 4),
+    ('term',        'Term exam',          'term exam',        '80 marks · syllabus covered',   80.0, 150, 'school',      'Term',   NULL, 4),
     ('competitive', 'Competitive test',   'competitive test', 'Multiple choice only',       50.0,  45, 'competitive', NULL,     NULL, 5)
 ON CONFLICT (code) DO NOTHING;
 
