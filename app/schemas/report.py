@@ -6,6 +6,7 @@ class StudentReportRow(BaseModel):
     student_id:       int
     name:             str
     roll_number:      str
+    section:          Optional[str] = None
     total_assessed:   int          # number of assessments they sat
     average_marks:    Optional[float]
     average_percent:  Optional[float]
