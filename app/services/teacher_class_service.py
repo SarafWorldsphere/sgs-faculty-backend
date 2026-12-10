@@ -97,16 +97,18 @@ def class_options(db: Session, teacher: TeacherMaster) -> list[ClassOption]:
     for row in assigned_rows(db, teacher):
         if not row.class_id:
             continue
-        entry = grouped.setdefault(row.class_id, {"sections": set(), "subjects": set()})
+        entry = grouped.setdefault(row.class_id, {"sections": set(), "subjects": set(), "class_teacher": set()})
         if row.section:
             entry["sections"].add(row.section)
+            if row.is_class_teacher:
+                entry["class_teacher"].add(row.section)
         if row.subject_name:
             entry["subjects"].add(row.subject_name)
 
     # The primary assignment, whether or not it is mapped. Its sections come
     # from section_1/section_2 so an unmapped teacher still shows their section.
     if teacher.class_id:
-        entry = grouped.setdefault(teacher.class_id, {"sections": set(), "subjects": set()})
+        entry = grouped.setdefault(teacher.class_id, {"sections": set(), "subjects": set(), "class_teacher": set()})
         for section in (teacher.section_1, teacher.section_2):
             if section:
                 entry["sections"].add(section)
@@ -129,6 +131,7 @@ def class_options(db: Session, teacher: TeacherMaster) -> list[ClassOption]:
             sections=sorted(entry["sections"]),
             subjects=sorted(entry["subjects"]),
             is_primary=(class_id == teacher.class_id),
+            class_teacher_sections=sorted(entry["class_teacher"]),
         )
         for class_id, entry in grouped.items()
     ]
