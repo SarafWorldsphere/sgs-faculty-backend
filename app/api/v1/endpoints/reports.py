@@ -58,6 +58,7 @@ def get_report(
             student_id=student.student_id,
             name=student.full_name or "",
             roll_number=student.roll_no or "",
+            section=student.section,
             total_assessed=len(marks_list),
             average_marks=avg_raw,
             average_percent=avg_pct,
@@ -71,8 +72,7 @@ def get_report(
         row.rank = i
 
     # The header follows the class being reported on, not the teacher's primary
-    # one. class_name stays the raw id, as it always was — the frontend renders
-    # it as "Class {class_name}".
+    # one.
     option = next(
         (o for o in teacher_class_service.class_options(db, teacher) if o.class_id == class_id),
         None,
@@ -81,7 +81,7 @@ def get_report(
 
     return ReportResponse(
         teacher_id=tid,
-        class_name=str(class_id) if class_id else "8",
+        class_name=(option.class_name if option and option.class_name else str(class_id) if class_id else "8"),
         section=sections or teacher.section_1 or "A",
         total_students=len(students),
         total_assessments=total_assessments,

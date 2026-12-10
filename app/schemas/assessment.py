@@ -106,6 +106,7 @@ class ResultOut(BaseModel):
     student_id:     int
     student_name:   str
     roll_number:    str
+    section:        Optional[str] = None
     marks_obtained: Optional[float]
     max_marks:      float
     percentage:     Optional[float]
@@ -163,6 +164,7 @@ class StudentMarksRow(BaseModel):
     student_id:   int
     name:         str
     roll_number:  str
+    section:      Optional[str] = None
     marks:        List[StudentMarkCell] = []
     attempted:    int = 0
     total:        Optional[float] = None
