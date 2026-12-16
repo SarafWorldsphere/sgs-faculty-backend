@@ -37,6 +37,9 @@ class ClassOption(BaseModel):
     sections: list[str] = []
     subjects: list[str] = []
     is_primary: bool = False
+    # Sections of this class the teacher is class teacher of
+    # (sgs_teacher_class_map.is_class_teacher). Usually one, often none.
+    class_teacher_sections: list[str] = []
 
 
 class TokenResponse(BaseModel):
