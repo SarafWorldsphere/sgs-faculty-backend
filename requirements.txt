@@ -12,6 +12,7 @@ pydantic==2.10.3
 pydantic-settings==2.7.0
 email-validator==2.2.0
 pdfplumber==0.11.10
+pypdfium2==5.12.0
 boto3==1.43.61
 
 # School resolution, row-level security and tenant-prefixed S3 keys.
