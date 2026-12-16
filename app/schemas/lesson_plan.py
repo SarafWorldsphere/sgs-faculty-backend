@@ -114,6 +114,9 @@ class LessonPlanItemsResponse(BaseModel):
     subject_id: int
     subtopics: list[LessonPlanItemOut]
     activities: list[LessonPlanItemOut]
+    # Extra periods planned for the chapter (workbook, homework, review…).
+    # Ticked in Daily Marking; never part of completion_percent.
+    extras: list[LessonPlanItemOut] = []
     # Completed sub-topics over all sub-topics, as a whole number. Computed on
     # every read rather than stored — saving a plan changes the denominator
     # and marking a period changes the numerator, so a stored copy would have

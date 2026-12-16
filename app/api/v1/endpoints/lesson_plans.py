@@ -28,6 +28,7 @@ from app.services.ai_service import generate_lesson_plan
 from app.services.lesson_plan_items_service import (
     completion_percent,
     replace_items_for_plan,
+    share_with_sibling_sections,
 )
 
 log = logging.getLogger(__name__)
@@ -170,9 +171,24 @@ def save_plan(
 
     db.commit()
     db.refresh(record)
+
+    # One plan per class + subject + chapter (Visala): copy it to the other
+    # sections of this class that have the same chapter and no plan of their
+    # own. After the commit and in its own transaction, so a failure here
+    # never costs the teacher the plan they just saved.
+    sections_shared = 0
+    if body.planId:
+        try:
+            sections_shared = share_with_sibling_sections(db, record, body.planId)
+            db.commit()
+        except Exception:
+            log.exception("Could not share lesson plan %s with other sections", record.lesson_plan_id)
+            db.rollback()
+
     return {
         "lesson_plan_id": record.lesson_plan_id,
         "items_saved": items_saved,
+        "sections_shared": sections_shared,
         "message": "Plan saved",
     }
 
@@ -182,6 +198,7 @@ def list_items(
     class_id: int,
     subject_id: int,
     period_no: int | None = None,
+    plan_id: int | None = None,
     teacher: TeacherMaster = Depends(get_current_teacher),
     db: Session = Depends(get_db),
 ):
@@ -192,6 +209,12 @@ def list_items(
     period_no narrows the sub-topics to the ones a plan placed in that period.
     Items with no period are always included — they belong to the subject, not
     to one slot — so a teacher never finds a period with nothing to tick.
+
+    plan_id (syllabus_plan.plan_id) narrows the list to one chapter. Daily
+    Marking sends it so "all sub-topics ticked" means the chapter is taught,
+    not the whole subject. When no item carries that plan_id — lesson plans
+    saved before plans were linked — the whole subject is returned as before,
+    so the teacher still has something to tick.
 
     Row-level security scopes this to the caller's school; the query adds no
     tenant filter of its own.
@@ -205,6 +228,8 @@ def list_items(
         .order_by(LessonPlanItem.item_type, LessonPlanItem.item_seq)
         .all()
     )
+    if plan_id is not None and any(r.plan_id == plan_id for r in rows):
+        rows = [r for r in rows if r.plan_id == plan_id]
 
     done_ids = {
         r[0] for r in db.query(DailyMarkingItemLog.item_id)
@@ -230,12 +255,14 @@ def list_items(
         and (period_no is None or r.period_no is None or r.period_no == period_no)
     ]
     activities = [out(r) for r in rows if r.item_type == "activity"]
+    extras = [out(r) for r in rows if r.item_type == "extra"]
 
     return LessonPlanItemsResponse(
         class_id=class_id,
         subject_id=subject_id,
         subtopics=subtopics,
         activities=activities,
+        extras=extras,
         completion_percent=completion_percent(db, class_id, subject_id),
     )
 

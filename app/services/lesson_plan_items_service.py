@@ -151,7 +151,53 @@ def build_items(plan_data, no_of_periods: int | None) -> list[dict]:
             "period_no": None,
         })
 
+    # Extra periods the teacher planned for this chapter — workbook,
+    # homework, review, exam and the like. Planned in the Lesson Planner,
+    # only ticked in Daily Marking. One row per period, so "Workbook × 2" is
+    # two things to tick. They are not sub-topics: completion_percent and
+    # the taught/partly rule ignore them.
+    seq = 0
+    for extra in _extra_periods(plan_data):
+        for n in range(1, extra["periods"] + 1):
+            seq += 1
+            label = extra["type"] if extra["periods"] == 1 else f"{extra['type']} ({n} of {extra['periods']})"
+            items.append({
+                "item_type": "extra",
+                "item_text": label,
+                "item_seq": seq,
+                "period_no": None,
+            })
+
     return items
+
+
+# Ceiling per type, for the same reason as MAX_PERIODS: a typo must not write
+# fifty rows. No total cap — Visala has not set one.
+MAX_EXTRA_PER_TYPE = 10
+
+
+def _extra_periods(plan_data) -> list[dict]:
+    """`plan.extra_periods` as [{type, periods}], tolerant of bad rows."""
+    if isinstance(plan_data, str):
+        try:
+            plan_data = json.loads(plan_data)
+        except (ValueError, TypeError):
+            return []
+    raw = plan_data.get("extra_periods") if isinstance(plan_data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get("type") or "").strip()[:60]
+        try:
+            periods = int(row.get("periods") or 0)
+        except (TypeError, ValueError):
+            continue
+        if kind and periods > 0:
+            out.append({"type": kind, "periods": min(periods, MAX_EXTRA_PER_TYPE)})
+    return out
 
 
 def replace_items_for_plan(db: Session, plan_row, syllabus_plan_id=None) -> int:
@@ -187,6 +233,73 @@ def replace_items_for_plan(db: Session, plan_row, syllabus_plan_id=None) -> int:
             **row,
         ))
     return len(rows)
+
+
+def share_with_sibling_sections(db: Session, plan_row, syllabus_plan_id) -> int:
+    """
+    Copy a just-saved lesson plan to the other sections of the same class.
+
+    Each section is its own class_master row (6th Class A, 6th Class B), with
+    its own subject, chapter and syllabus_plan rows. Visala wants one lesson
+    plan per class + subject + chapter, used by every section and by any
+    substitute — but Daily Marking per section, so the headmaster can compare
+    A with B. So the plan is copied, not pointed at: each sibling section gets
+    a teacher_lesson_plans row of its own and a checklist tied to ITS
+    syllabus plan row, which keeps ticks and coverage separate per section.
+
+    A sibling is matched by class name, subject name and chapter name. A
+    section that already has a checklist for that chapter is left alone —
+    its own plan is never overwritten. Returns how many sections got a copy.
+    The caller commits.
+    """
+    from sqlalchemy import text
+
+    from app.models.lesson_plan import TeacherLessonPlan
+
+    siblings = db.execute(
+        text("""
+            SELECT cb.class_id, sb.subject_id, pb.plan_id
+              FROM public.syllabus_plan pa
+              JOIN public.class_master ca   ON ca.class_id = pa.class_id AND ca.tenant_id = pa.tenant_id
+              JOIN public.subject_master sa ON sa.subject_id = pa.subject_id AND sa.tenant_id = pa.tenant_id
+              JOIN public.chapter_master cha ON cha.chapter_id = pa.chapter_id AND cha.tenant_id = pa.tenant_id
+              JOIN public.class_master cb   ON cb.tenant_id = ca.tenant_id
+                                           AND cb.class_name = ca.class_name
+                                           AND cb.class_id <> ca.class_id
+              JOIN public.subject_master sb ON sb.tenant_id = cb.tenant_id
+                                           AND sb.class_id = cb.class_id
+                                           AND lower(sb.subject_name) = lower(sa.subject_name)
+              JOIN public.chapter_master chb ON chb.tenant_id = sb.tenant_id
+                                            AND chb.subject_id = sb.subject_id
+                                            AND lower(trim(chb.chapter_name)) = lower(trim(cha.chapter_name))
+              JOIN public.syllabus_plan pb  ON pb.tenant_id = chb.tenant_id
+                                           AND pb.chapter_id = chb.chapter_id
+                                           AND pb.class_id = cb.class_id
+                                           AND pb.is_active
+             WHERE pa.plan_id = :plan_id
+               AND NOT EXISTS (SELECT 1 FROM public.lesson_plan_items x
+                                WHERE x.tenant_id = pb.tenant_id AND x.plan_id = pb.plan_id)
+        """),
+        {"plan_id": syllabus_plan_id},
+    ).all()
+
+    shared = 0
+    for class_id, subject_id, sibling_plan_id in siblings:
+        copy = TeacherLessonPlan(
+            teacher_id=plan_row.teacher_id,
+            title=plan_row.title,
+            chapter_text=plan_row.chapter_text,
+            duration_minutes=plan_row.duration_minutes,
+            plan_data=plan_row.plan_data,
+            class_id=class_id,
+            subject_id=subject_id,
+            created_at=plan_row.created_at,
+        )
+        db.add(copy)
+        db.flush()
+        replace_items_for_plan(db, copy, sibling_plan_id)
+        shared += 1
+    return shared
 
 
 def completion_percent(db: Session, class_id, subject_id) -> int:
