@@ -1,9 +1,9 @@
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_teacher
@@ -199,6 +199,8 @@ def list_items(
     subject_id: int,
     period_no: int | None = None,
     plan_id: int | None = None,
+    log_date: date | None = None,
+    log_period: int | None = None,
     teacher: TeacherMaster = Depends(get_current_teacher),
     db: Session = Depends(get_db),
 ):
@@ -231,14 +233,22 @@ def list_items(
     if plan_id is not None and any(r.plan_id == plan_id for r in rows):
         rows = [r for r in rows if r.plan_id == plan_id]
 
-    done_ids = {
-        r[0] for r in db.query(DailyMarkingItemLog.item_id)
+    done_ids: set = set()
+    here_ids: set = set()
+    done_before: dict = {}
+    for item_id, d, p in (
+        db.query(DailyMarkingItemLog.item_id, DailyMarkingItemLog.log_date, DailyMarkingItemLog.period_no)
         .filter(
             DailyMarkingItemLog.class_id == class_id,
             DailyMarkingItemLog.subject_id == subject_id,
             DailyMarkingItemLog.is_completed.is_(True),
         ).all()
-    }
+    ):
+        done_ids.add(item_id)
+        if log_date is not None and log_period is not None and d == log_date and p == log_period:
+            here_ids.add(item_id)
+        elif item_id not in done_before or d < done_before[item_id]:
+            done_before[item_id] = d
 
     def out(r):
         return LessonPlanItemOut(
@@ -247,6 +257,8 @@ def list_items(
             item_seq=r.item_seq,
             period_no=r.period_no,
             is_completed=r.item_id in done_ids,
+            done_here=r.item_id in here_ids,
+            done_on=done_before.get(r.item_id),
         )
 
     subtopics = [
@@ -265,6 +277,52 @@ def list_items(
         extras=extras,
         completion_percent=completion_percent(db, class_id, subject_id),
     )
+
+
+def _school_today():
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+
+def _check_not_locked(db: Session, body: LessonPlanItemsLogRequest, teacher_id: str) -> None:
+    """
+    Daily Marking is editable on the day it is marked. A period whose ticks
+    were saved on an earlier day is locked until the headmaster approves a
+    correction (marking_correction, owned by the syllabus planner), which
+    opens it for 24 hours. Ticking a past period for the first time is
+    still allowed — that is late marking, not a change.
+    """
+    if body.log_date >= _school_today():
+        return
+    already_ticked = db.query(DailyMarkingItemLog.log_id).filter(
+        DailyMarkingItemLog.log_date == body.log_date,
+        DailyMarkingItemLog.period_no == body.period_no,
+        DailyMarkingItemLog.class_id == body.class_id,
+        DailyMarkingItemLog.subject_id == body.subject_id,
+    ).first()
+    if already_ticked is None:
+        return
+    unlocked = None
+    try:
+        with db.begin_nested():
+            unlocked = db.execute(
+                text(
+                    "SELECT 1 FROM marking_correction "
+                    "WHERE teacher_id = :teacher AND class_id = :class_id "
+                    "AND log_date = :log_date AND period_no = :period_no "
+                    "AND status = 'approved' AND unlocked_until > now() LIMIT 1"
+                ),
+                {"teacher": teacher_id, "class_id": body.class_id,
+                 "log_date": body.log_date, "period_no": body.period_no},
+            ).first()
+    except Exception:
+        # No correction table in this database yet: nothing can be unlocked.
+        unlocked = None
+    if unlocked is None:
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="This period was marked on an earlier day and is locked. Request a correction from the headmaster.",
+        )
 
 
 @router.post("/items/log", response_model=LessonPlanItemsLogResponse)
@@ -293,6 +351,8 @@ def log_items(
     # trusted. RLS already bars another school's rows; this bars another
     # class's within the same one.
     chosen = [i for i in body.item_ids if i in allowed]
+
+    _check_not_locked(db, body, str(teacher.teacher_id))
 
     db.query(DailyMarkingItemLog).filter(
         DailyMarkingItemLog.log_date == body.log_date,

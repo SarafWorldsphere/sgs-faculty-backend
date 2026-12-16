@@ -107,6 +107,11 @@ class LessonPlanItemOut(BaseModel):
     # marked: the checklist is progress through the syllabus, not a single
     # day's register.
     is_completed: bool = False
+    # Daily Marking asks for one period (log_date + log_period). done_here is
+    # "ticked in that period"; done_on is the first date it was ticked in any
+    # other period, so earlier days' ticks show as done and are not re-saved.
+    done_here: bool = False
+    done_on: Optional[date] = None
 
 
 class LessonPlanItemsResponse(BaseModel):
