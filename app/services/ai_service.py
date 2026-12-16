@@ -937,6 +937,23 @@ async def scan_answer_sheets(
         _ai_error(e)
 
 
+async def identify_bundle_pages(bundle: tuple[str, bytes, str], teacher) -> list[dict]:
+    """Ask the AI service whose paper each page of a whole-class PDF is."""
+    name, blob, ctype = bundle
+    try:
+        async with httpx.AsyncClient(timeout=_SCAN_TIMEOUT) as client:
+            r = await client.post(
+                f"{settings.AI_SERVICE_URL}/api/faculty/auto-correct/identify-pages",
+                data={**_caller(teacher)},
+                files=[("bundle", (name, blob, ctype))],
+            )
+            r.raise_for_status()
+            pages = r.json().get("pages")
+            return pages if isinstance(pages, list) else []
+    except Exception as e:
+        _ai_error(e)
+
+
 async def academic_planner(
     grade_level: str,
     subject: str,

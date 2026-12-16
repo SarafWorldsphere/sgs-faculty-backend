@@ -11,7 +11,7 @@ from app.models.assessment import Assessment, AssessmentType
 from app.models.teacher import TeacherMaster
 from app.schemas.assessment import MarksEntryRequest, StudentMarkIn
 from app.services import marks_service
-from app.services.ai_service import correct_answer, scan_answer_sheets
+from app.services.ai_service import correct_answer, identify_bundle_pages, scan_answer_sheets
 
 router = APIRouter(prefix="/corrections", tags=["corrections"])
 
@@ -66,6 +66,90 @@ async def _read_upload(upload: UploadFile, what: str) -> tuple[str, bytes, str]:
             f"{_SCAN_MAX_BYTES // (1024 * 1024)}MB.",
         )
     return (upload.filename or what, blob, content_type)
+
+
+def group_pages(page_count: int, found: list[dict]) -> list[dict]:
+    """
+    Turn the AI's page-by-page reading into one group of pages per student.
+
+    A page starts a new paper when the AI says so, or when it carries a roll
+    number different from the paper in hand. A page the AI said nothing about
+    stays with the paper before it, so no page is ever dropped.
+    """
+    by_page = {}
+    for row in found or []:
+        try:
+            by_page[int(row.get("page"))] = row
+        except (TypeError, ValueError):
+            continue
+
+    def clean(v):
+        v = str(v).strip() if v is not None else ""
+        return "" if v.lower() in ("", "null", "none") else v
+
+    groups: list[dict] = []
+    for page in range(1, page_count + 1):
+        row = by_page.get(page, {})
+        roll, name = clean(row.get("roll_no")), clean(row.get("name"))
+        current = groups[-1] if groups else None
+        new = (
+            current is None
+            or bool(row.get("starts_new_paper"))
+            or (roll and current["roll_no"] and roll.lstrip("0") != current["roll_no"].lstrip("0"))
+        )
+        if new:
+            groups.append({"pages": [page], "roll_no": roll, "name": name})
+        else:
+            current["pages"].append(page)
+            current["roll_no"] = current["roll_no"] or roll
+            current["name"] = current["name"] or name
+    return groups
+
+
+@router.post("/split-class")
+async def split_class(
+    bundle: UploadFile = File(...),
+    teacher: TeacherMaster = Depends(get_current_teacher),
+):
+    """
+    Cut one whole-class PDF into one PDF per student.
+
+    The scanner marks one student per call, so a class scanned as a single PDF
+    is first split here: the AI reads the name / roll number on each page, the
+    PDF is cut wherever a new student's paper starts, and each part comes back
+    for the screen to send to /scan like any single paper.
+    """
+    import base64
+    import io
+    import pypdfium2 as pdfium
+
+    name, blob, ctype = await _read_upload(bundle, "The class answer sheets")
+    if ctype != "application/pdf":
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Upload the whole class as one PDF.")
+    try:
+        src = pdfium.PdfDocument(blob)
+    except Exception:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{name} could not be opened as a PDF.")
+    page_count = len(src)
+    if page_count == 0:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{name} has no pages.")
+
+    found = await identify_bundle_pages((name, blob, ctype), teacher)
+    groups = group_pages(page_count, found)
+
+    papers = []
+    for g in groups:
+        part = pdfium.PdfDocument.new()
+        part.import_pages(src, [p - 1 for p in g["pages"]])
+        out = io.BytesIO()
+        part.save(out)
+        papers.append({
+            "pages": g["pages"],
+            "detected_roll_no": g["roll_no"],
+            "detected_name": g["name"],
+            "pdf_base64": base64.b64encode(out.getvalue()).decode("ascii"),
+        })
+    return {"page_count": page_count, "papers": papers}
 
 
 @router.post("/scan")
@@ -141,6 +225,10 @@ class CorrectedPaper(BaseModel):
     # Present from the second student onward: the first save creates the
     # assessment, the rest attach to it.
     assessment_id: Optional[int] = None
+    # The scheduled exam (PT-1, PT-2...) this paper belongs to, from
+    # /assessments/exams. Without it an exam paper was filed as a loose test
+    # and never showed under that exam in the reports.
+    exam_id: Optional[int] = None
 
 
 class CorrectedPaperSaved(BaseModel):
@@ -194,8 +282,22 @@ def save_corrected_paper(
             assessment_date=body.assessment_date or date.today(),
             max_marks=body.max_marks,
             assessment_type=body.assessment_type,
+            exam_id=body.exam_id,
             marks=[mark],
         )
+        existing = _exam_assessment(db, class_id, body.subject, body.exam_id)
+        if existing is not None:
+            try:
+                marks_service.add_marks(db, existing, [mark])
+            except marks_service.RollError as err:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(err))
+            return CorrectedPaperSaved(
+                assessment_id=existing.assessment_id,
+                student_id=body.student_id,
+                marks_obtained=body.marks_obtained,
+                max_marks=body.max_marks,
+                created=False,
+            )
         try:
             assessment = marks_service.create_assessment_with_marks(
                 db, teacher, class_id, payload
@@ -240,3 +342,75 @@ def save_corrected_paper(
         max_marks=body.max_marks,
         created=False,
     )
+
+
+def _exam_assessment(db: Session, class_id, subject: Optional[str], exam_id: Optional[int]):
+    """
+    The test already recorded for this exam, class and subject, if any.
+
+    PT-1 Maths for 6th B is one test. Whether its marks were typed in Marks
+    Entry or came from auto-correct, a second paper for the same exam joins
+    that row instead of creating another "PT-1 Maths" — two rows would count
+    the exam twice in every report.
+    """
+    if not exam_id or class_id is None:
+        return None
+    return (
+        db.query(Assessment)
+        .filter(
+            Assessment.class_id == class_id,
+            Assessment.exam_id == exam_id,
+            Assessment.record_status == marks_service.ACTIVE,
+            (Assessment.subject == subject) if subject else Assessment.subject.is_(None),
+        )
+        .order_by(Assessment.assessment_id)
+        .first()
+    )
+
+
+class ClassSaved(BaseModel):
+    assessment_id: int
+    saved: int
+    created: bool
+
+
+@router.post("/save-class", response_model=ClassSaved, status_code=status.HTTP_201_CREATED)
+def save_corrected_class(
+    payload: MarksEntryRequest,
+    db: Session = Depends(get_db),
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    class_id=Depends(get_active_class_id),
+):
+    """
+    Keep a whole class's corrected papers in one go.
+
+    Entire Class correction marks each student's paper separately, then the
+    teacher reviews the grid and saves everything at once. This is the same
+    write as Marks Entry — same tables, same roll check, absent students
+    included — so the result reads exactly like marks typed in by hand.
+
+    With an exam that already has a test for this class and subject, the
+    marks join that test (a student already on it is updated, not doubled).
+    """
+    if class_id is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No class selected, and this teacher has no class assigned")
+    if not payload.marks:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "No marks to save")
+    for m in payload.marks:
+        if m.marks_obtained is not None and not (0 <= m.marks_obtained <= payload.max_marks):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"Marks for student {m.student_id} must be between 0 and {payload.max_marks}",
+            )
+
+    existing = _exam_assessment(db, class_id, payload.subject, payload.exam_id)
+    try:
+        if existing is not None:
+            marks_service.add_marks(db, existing, payload.marks)
+            return ClassSaved(assessment_id=existing.assessment_id, saved=len(payload.marks), created=False)
+        assessment = marks_service.create_assessment_with_marks(db, teacher, class_id, payload)
+    except marks_service.DuplicateAssessmentError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    except (marks_service.RollError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+    return ClassSaved(assessment_id=assessment.assessment_id, saved=len(payload.marks), created=True)
