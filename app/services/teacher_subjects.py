@@ -32,7 +32,7 @@ works".
 
 from typing import List, Optional
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.subject import SubjectMaster
@@ -52,6 +52,26 @@ def user_id_for(db: Session, teacher: TeacherMaster) -> Optional[int]:
         .first()
     )
     return row[0] if row else None
+
+
+def user_ids_for(db: Session, teacher: TeacherMaster) -> List[int]:
+    """
+    Every sgs_users_masters id that shares the teacher's email.
+
+    Many teachers have two login rows on one email (an old one and a new one).
+    The parent dashboard addresses a message to whichever active row it finds,
+    so an inbox scoped to a single id loses the rest. Matched trimmed and
+    case-insensitive, as the parent side matches.
+    """
+    email = (teacher.email_id or "").strip().lower()
+    if not email:
+        return []
+    rows = (
+        db.query(UserMaster.user_id)
+        .filter(func.lower(func.trim(UserMaster.email_id)) == email)
+        .all()
+    )
+    return [r[0] for r in rows]
 
 
 def mapped_subject_ids(db: Session, teacher: TeacherMaster) -> List[int]:

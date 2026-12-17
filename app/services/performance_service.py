@@ -43,6 +43,8 @@ one to keep — it filters by subject, which reports does not.
 
 from __future__ import annotations
 
+from sqlalchemy import func
+
 from app.models.assignment import AssignmentResult
 from app.models.student import StudentMaster
 from app.services import student_service
@@ -221,13 +223,15 @@ def student_performance(db, teacher, class_id, student_name: str,
     }
 
 
-def class_performance(db, teacher, class_id, subject: str | None) -> tuple[str, dict]:
-    """(scope_description, performance_data) for a whole class."""
-    students = (
-        student_service.roll_query(db, class_id)
-        .order_by(StudentMaster.roll_no)
-        .all()
-    )
+def class_performance(db, teacher, class_id, subject: str | None,
+                      section: str | None = None) -> tuple[str, dict]:
+    """(scope_description, performance_data) for a whole class, or one section of it."""
+    q = student_service.roll_query(db, class_id)
+    section = (section or "").strip()
+    if section:
+        # Matched as the Reports screen groups sections: trimmed, any case.
+        q = q.filter(func.lower(func.trim(StudentMaster.section)) == section.lower())
+    students = q.order_by(StudentMaster.roll_no).all()
 
     rows: list[dict] = []
     for s in students:
@@ -245,7 +249,8 @@ def class_performance(db, teacher, class_id, subject: str | None) -> tuple[str, 
         })
 
     averaged = [r["average_percent"] for r in rows if r["average_percent"] is not None]
-    scope = f"A class of {len(students)} students"
+    scope = (f"Section {section} of a class, {len(students)} students" if section
+             else f"A class of {len(students)} students")
     if subject:
         scope += f", {subject}"
     scope += ". Each student's average across the assessments this teacher has set."
@@ -265,6 +270,7 @@ def class_performance(db, teacher, class_id, subject: str | None) -> tuple[str, 
         "students": rows,
         # Our own aggregates, kept for the Reports screen.
         "subject": subject,
+        "section": section or None,
         "student_count": len(students),
         "students_with_marks": len(averaged),
         "class_average_percent": round(sum(averaged) / len(averaged), 1) if averaged else None,

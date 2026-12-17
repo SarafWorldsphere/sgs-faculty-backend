@@ -20,6 +20,8 @@ class StudentAnalyticsRequest(BaseModel):
 
 class ClassAnalyticsRequest(BaseModel):
     subject: str
+    # A section of the class ("A"). Empty = the whole class.
+    section: Optional[str] = None
 
 
 @router.post("/student")
@@ -49,8 +51,8 @@ async def class_report(
     class_id: Optional[int] = Depends(get_active_class_id),
     db: Session = Depends(get_db),
 ):
-    """The same for a whole class: every student's average, then the reading."""
+    """The same for a whole class, or one section of it: every student's average, then the reading."""
     scope, data = performance_service.class_performance(
-        db, teacher, class_id, body.subject
+        db, teacher, class_id, body.subject, section=body.section
     )
     return await assess_performance(scope, data, teacher, report_type="whole_class")
