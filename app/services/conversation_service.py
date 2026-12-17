@@ -83,6 +83,10 @@ def _for_teacher(db: Session, teacher: TeacherMaster):
     """
     conditions = []
 
+    # By teacher id: every conversation written since sql/0013.
+    if teacher.teacher_id is not None:
+        conditions.append(Conversation.recipient_teacher_id == str(teacher.teacher_id))
+
     user_ids = user_ids_for(db, teacher)
     if user_ids:
         conditions.append(Conversation.recipient_user_id.in_(user_ids))
@@ -92,6 +96,7 @@ def _for_teacher(db: Session, teacher: TeacherMaster):
     if name and class_ids:
         own_students = db.query(StudentMaster.student_id).filter(StudentMaster.class_id.in_(class_ids))
         conditions.append(and_(
+            Conversation.recipient_teacher_id.is_(None),
             Conversation.recipient_user_id.is_(None),
             func.lower(func.trim(Conversation.recipient_name)) == name,
             Conversation.student_id.in_(own_students),
