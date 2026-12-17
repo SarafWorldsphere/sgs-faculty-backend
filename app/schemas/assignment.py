@@ -12,6 +12,8 @@ class AssignmentOut(BaseModel):
     chapter_name: str | None = None
     due_date: date | None = None
     submitted_count: int = 0
+    # Submissions the teacher has marked or left feedback on.
+    reviewed_count: int = 0
     # Number of students this assignment was given to — the result rows, not
     # the class size. A targeted assignment reports its target count.
     total_students: int = 0
