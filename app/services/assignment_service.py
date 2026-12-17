@@ -46,22 +46,26 @@ def _chapter_name(db: Session, chapter_id) -> str | None:
     return c.chapter_name if c else None
 
 
-def _target_count(db: Session, assignment_id) -> int:
-    return (
-        db.query(AssignmentResult)
-        .filter(AssignmentResult.assignment_id == assignment_id)
-        .count()
-    )
-
-
 def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
-    submitted = (
-        db.query(AssignmentResult)
-        .filter(
-            AssignmentResult.assignment_id == a.assignment_id,
-            AssignmentResult.submitted_at.isnot(None),
+    # One aggregate rather than a query per number: the Assignments page lists
+    # every assignment of the class, and each count was its own round trip.
+    #
+    # Reviewed = a submission the teacher has marked or written feedback on.
+    # Counted among submissions only — marks on a row nobody submitted are not
+    # a review of anything.
+    submitted_flag = AssignmentResult.submitted_at.isnot(None)
+    reviewed_flag = submitted_flag & (
+        AssignmentResult.marks_obtained.isnot(None)
+        | (func.coalesce(func.trim(AssignmentResult.remark), "") != "")
+    )
+    total, submitted, reviewed = (
+        db.query(
+            func.count(AssignmentResult.assignment_result_id),
+            func.count(AssignmentResult.assignment_result_id).filter(submitted_flag),
+            func.count(AssignmentResult.assignment_result_id).filter(reviewed_flag),
         )
-        .count()
+        .filter(AssignmentResult.assignment_id == a.assignment_id)
+        .one()
     )
     return AssignmentOut(
         assignment_id=a.assignment_id,
@@ -70,8 +74,9 @@ def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
         chapter_id=a.chapter_id,
         chapter_name=_chapter_name(db, a.chapter_id),
         due_date=a.due_date,
-        submitted_count=submitted,
-        total_students=_target_count(db, a.assignment_id),
+        submitted_count=submitted or 0,
+        reviewed_count=reviewed or 0,
+        total_students=total or 0,
     )
 
 
