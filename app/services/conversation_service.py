@@ -18,6 +18,7 @@ showing them to the wrong teacher is worse than showing them to nobody.
 from datetime import datetime
 from typing import List, Optional
 
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.conversation import Conversation, ConversationMessage
@@ -29,7 +30,7 @@ from app.schemas.conversation import (
     ConversationMessageOut,
     ConversationSummary,
 )
-from app.services.teacher_class_service import class_display_name
+from app.services.teacher_class_service import allowed_class_ids, class_display_name
 from app.services.teacher_subjects import user_ids_for
 
 PARENT = "PARENT"
@@ -72,13 +73,33 @@ def _for_teacher(db: Session, teacher: TeacherMaster):
     two roles — and picking one meant a message sent to the other was never
     seen. They are the same verified email, so all of them are this teacher.
 
-    None still means the email resolves to no user row at all, which is a
-    different thing from having no messages: that teacher cannot receive one.
+    Also matched by name, for a conversation the parent app saved with no
+    recipient_user_id. It does that when the teacher has no sgs_users_masters
+    row, which on SGS production is every teacher: there a users row means
+    Admin/Headmaster access, so creating one per teacher is not the fix. The
+    parent picked the teacher by name, so recipient_name is the teacher's
+    full_name; the student must also be in one of this teacher's classes, so
+    two teachers with the same name cannot read each other's messages.
     """
+    conditions = []
+
     user_ids = user_ids_for(db, teacher)
-    if not user_ids:
+    if user_ids:
+        conditions.append(Conversation.recipient_user_id.in_(user_ids))
+
+    name = (teacher.full_name or "").strip().lower()
+    class_ids = allowed_class_ids(db, teacher)
+    if name and class_ids:
+        own_students = db.query(StudentMaster.student_id).filter(StudentMaster.class_id.in_(class_ids))
+        conditions.append(and_(
+            Conversation.recipient_user_id.is_(None),
+            func.lower(func.trim(Conversation.recipient_name)) == name,
+            Conversation.student_id.in_(own_students),
+        ))
+
+    if not conditions:
         return None
-    return db.query(Conversation).filter(Conversation.recipient_user_id.in_(user_ids))
+    return db.query(Conversation).filter(or_(*conditions))
 
 
 def list_for_teacher(db: Session, teacher: TeacherMaster) -> ConversationListResponse:
