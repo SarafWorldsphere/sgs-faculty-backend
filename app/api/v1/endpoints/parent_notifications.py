@@ -8,22 +8,26 @@ The Faculty UI previously showed "Notification Sent!" without calling
 anything — nothing was stored and no parent was told. These endpoints make
 the record real.
 
-Delivery is a separate question: `sent_via` is 'manual', meaning the row
-exists but nothing leaves the building yet. The Parent dashboard builds its
-notification list from the Communication Center (ticket messages), so it
-will not surface these until it also reads sgs_parent_notifications.
+Delivery: each notification is also posted to the parent's Communication
+Center, as a new conversation from this teacher to every parent mapped to the
+child (sgs_parent_student_map). The type becomes the conversation's category
+and title, and recipient_teacher_id carries the teacher, so the parent sees
+who wrote and about what, and a reply comes back to this teacher's Messages.
+`sent_via` stays 'manual': no SMS or push leaves the building.
 """
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_active_class_id, get_current_teacher
 from app.db.session import get_db
+from app.models.conversation import Conversation, ConversationMessage
 from app.models.parent_notification import (
     ParentNotification, ALLOWED_TYPES, CHANNEL_MANUAL, TYPE_GENERAL,
 )
@@ -62,6 +66,16 @@ class NotificationCreate(BaseModel):
         return v
 
 
+# How each type reads in the parent's Communication Center (its category badge
+# and the conversation title).
+TYPE_LABELS = {
+    "performance": "Performance Update",
+    "homework":    "Homework",
+    "attendance":  "Attendance Alert",
+    "general":     "General Notice",
+}
+
+
 class NotificationOut(BaseModel):
     notification_id: int
     student_id: int
@@ -70,6 +84,9 @@ class NotificationOut(BaseModel):
     message_text: str
     sent_via: str
     sent_at: Optional[datetime] = None
+    # Parents it reached in the Communication Center. 0 = no parent account is
+    # linked to this child yet, so nobody will see it.
+    delivered_to: int = 0
 
 
 class NotificationListResponse(BaseModel):
@@ -77,12 +94,60 @@ class NotificationListResponse(BaseModel):
     total: int
 
 
-def _out(n: ParentNotification, student_name: Optional[str] = None) -> NotificationOut:
+def _out(n: ParentNotification, student_name: Optional[str] = None,
+         delivered_to: int = 0) -> NotificationOut:
     return NotificationOut(
         notification_id=n.notification_id, student_id=n.student_id,
         student_name=student_name, notification_type=n.notification_type,
         message_text=n.message_text, sent_via=n.sent_via, sent_at=n.sent_at,
+        delivered_to=delivered_to,
     )
+
+
+def _post_to_communication_center(db: Session, teacher: TeacherMaster, student: StudentMaster,
+                                  notification_type: str, message: str, now: datetime) -> int:
+    """
+    Open a conversation from this teacher in each linked parent's
+    Communication Center. Returns how many parents it reached.
+
+    One conversation per parent, because the parent app lists conversations by
+    parent_id. Shaped exactly as the parent app writes its own: CONV- number,
+    MEDIUM priority, OPEN status, first message unread.
+    """
+    parent_ids = [
+        r[0] for r in db.execute(
+            text("SELECT DISTINCT parent_id FROM sgs_parent_student_map "
+                 "WHERE student_id = :sid AND parent_id IS NOT NULL"),
+            {"sid": student.student_id},
+        ).all()
+    ]
+    label = TYPE_LABELS.get(notification_type, "General Notice")
+    sender = (teacher.full_name or "Teacher").strip()
+    for parent_id in parent_ids:
+        conv = Conversation(
+            ticket_number=f"CONV-{uuid.uuid4().hex[:8].upper()}",
+            parent_id=parent_id,
+            student_id=student.student_id,
+            subject=label,
+            category=label,
+            priority="MEDIUM",
+            status="OPEN",
+            recipient_name=sender,
+            recipient_teacher_id=str(teacher.teacher_id),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(conv)
+        db.flush()   # ticket_id for the message, same transaction
+        db.add(ConversationMessage(
+            ticket_id=conv.ticket_id,
+            sender_type="TEACHER",
+            sender_name=sender,
+            message=message,
+            created_at=now,
+            is_read=False,
+        ))
+    return len(parent_ids)
 
 
 @router.post("", response_model=NotificationOut, status_code=status.HTTP_201_CREATED)
@@ -118,9 +183,13 @@ def send_notification(
         version_no=1,
     )
     db.add(row)
+    # The record and the parent's copy land together or not at all.
+    delivered = _post_to_communication_center(
+        db, teacher, student, body.notification_type, body.message, now,
+    )
     db.commit()
     db.refresh(row)
-    return _out(row, student.full_name)
+    return _out(row, student.full_name, delivered)
 
 
 @router.get("", response_model=NotificationListResponse)

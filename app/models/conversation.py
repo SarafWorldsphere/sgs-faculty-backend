@@ -31,9 +31,14 @@ class Conversation(Base):
     student_id        = Column(BigInteger,  nullable=True, index=True)
     subject           = Column(String,      nullable=True)
     category          = Column(String,      nullable=True)
+    priority          = Column(String,      nullable=True)
     status            = Column(String,      nullable=True, default="OPEN")
     recipient_name    = Column(String,      nullable=True)
     recipient_user_id = Column(BigInteger,  nullable=True, index=True)
+    # sgs_teacher_master.teacher_id of the teacher on this conversation
+    # (sql/0013). The reliable link: set by the parent app when a parent picks
+    # a teacher, and by Inform Parent when a teacher writes first.
+    recipient_teacher_id = Column(String,   nullable=True, index=True)
     created_at        = Column(DateTime,    nullable=True)
     updated_at        = Column(DateTime,    nullable=True)
 
