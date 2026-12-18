@@ -40,7 +40,7 @@ def _roll(db: Session, class_id, sections: list[str] | None = None) -> dict[int,
     return {s.student_id: s for s in student_service.roll_query(db, class_id, sections).all()}
 
 
-def roll_for(db: Session, class_id) -> dict[int, StudentMaster]:
+def roll_for(db: Session, class_id, sections: list[str] | None = None) -> dict[int, StudentMaster]:
     """
     The same roll, for callers outside this module.
 
@@ -49,10 +49,11 @@ def roll_for(db: Session, class_id) -> dict[int, StudentMaster]:
     saved against — if the two ever diverged, the screen would offer a student
     whose mark could not then be stored.
 
-    Not filtered by section. The roll has always been by class alone, and
-    narrowing it here would quietly drop students from a teacher's list.
+    `sections` narrows it to the teacher's own sections (teacher_class_service.
+    sections_for), as the Students page and Marks Entry already do; None keeps
+    the whole class.
     """
-    return _roll(db, class_id)
+    return _roll(db, class_id, sections)
 
 
 def _percentage(marks, max_marks: float):
