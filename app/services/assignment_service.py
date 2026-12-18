@@ -11,7 +11,7 @@ assignments by joining results on student_id rather than guessing from class_id.
 
 from datetime import datetime
 from typing import List
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from app.models.assignment import AssignmentMaster, AssignmentResult
@@ -89,6 +89,10 @@ def _sections_of(db: Session, assignment_id) -> list[str]:
         .filter(
             AssignmentResult.assignment_id == assignment_id,
             func.coalesce(func.trim(StudentMaster.section), "") != "",
+            # Only students on the roll, the same rule as Marks Entry and the
+            # Students page — a Deleted/Inactive student must not add a section.
+            StudentMaster.is_active.is_(True),
+            or_(StudentMaster.record_status == "Active", StudentMaster.record_status.is_(None)),
         )
         .distinct()
         .all()

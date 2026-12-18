@@ -1,7 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -31,6 +31,10 @@ def _sections_by_assessment(db: Session, assessments: list[Assessment]) -> dict:
         .filter(
             AssessmentResult.assessment_id.in_(ids),
             func.coalesce(func.trim(StudentMaster.section), "") != "",
+            # Only students on the roll, the same rule as Marks Entry and the
+            # Students page — a Deleted/Inactive student must not add a section.
+            StudentMaster.is_active.is_(True),
+            or_(StudentMaster.record_status == "Active", StudentMaster.record_status.is_(None)),
         )
         .distinct()
         .all()
