@@ -1,6 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -8,6 +9,7 @@ from app.api.deps import get_active_class_id, get_current_teacher
 from app.models.teacher import TeacherMaster
 from app.models.assessment import Assessment, AssessmentResult
 from app.models.exam import ExamMaster
+from app.models.student import StudentMaster
 from app.schemas.assessment import (
     AssessmentListResponse, AssessmentOut, AssessmentDetailOut, ResultOut,
     ExamListResponse, ExamOut, MarksEntryRequest, MarksUpdateRequest,
@@ -18,7 +20,28 @@ from app.services import marks_service, teacher_class_service
 router = APIRouter(prefix="/assessments", tags=["assessments"])
 
 
-def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
+def _sections_by_assessment(db: Session, assessments: list[Assessment]) -> dict:
+    """assessment_id -> sorted sections of its students, in one query."""
+    ids = [a.assessment_id for a in assessments]
+    if not ids:
+        return {}
+    rows = (
+        db.query(AssessmentResult.assessment_id, func.upper(func.trim(StudentMaster.section)))
+        .join(StudentMaster, StudentMaster.student_id == AssessmentResult.student_id)
+        .filter(
+            AssessmentResult.assessment_id.in_(ids),
+            func.coalesce(func.trim(StudentMaster.section), "") != "",
+        )
+        .distinct()
+        .all()
+    )
+    out: dict = {}
+    for aid, sec in rows:
+        out.setdefault(aid, []).append(sec)
+    return {aid: sorted(secs) for aid, secs in out.items()}
+
+
+def _build_out(a: Assessment, exam_name: Optional[str] = None, sections: Optional[list] = None) -> AssessmentOut:
     results_with_marks = [r for r in a.results if not r.is_absent and r.marks_obtained is not None]
     avg = (
         round(sum(float(r.marks_obtained) for r in results_with_marks) / len(results_with_marks), 1)
@@ -39,6 +62,7 @@ def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
         exam_id=a.exam_id,
         exam_name=exam_name,
         absent_count=sum(1 for r in a.results if r.is_absent),
+        sections=sections or [],
     )
 
 
@@ -80,8 +104,9 @@ def list_assessments(
     assessments = q.order_by(Assessment.assessment_date.desc()).all()
 
     names = _exam_names(db, assessments)
+    secs = _sections_by_assessment(db, assessments)
     return AssessmentListResponse(
-        assessments=[_build_out(a, names.get(a.exam_id)) for a in assessments],
+        assessments=[_build_out(a, names.get(a.exam_id), secs.get(a.assessment_id)) for a in assessments],
         total=len(assessments),
     )
 
@@ -133,10 +158,11 @@ def monthly_marks(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
     names = _exam_names(db, assessments)
+    secs = _sections_by_assessment(db, assessments)
     return MonthlyMarksResponse(
         subject=subject,
         month=month,
-        assessments=[_build_out(a, names.get(a.exam_id)) for a in assessments],
+        assessments=[_build_out(a, names.get(a.exam_id), secs.get(a.assessment_id)) for a in assessments],
         students=[StudentMarksRow(**row) for row in students],
     )
 

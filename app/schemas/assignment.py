@@ -14,6 +14,8 @@ class AssignmentOut(BaseModel):
     submitted_count: int = 0
     # Submissions the teacher has marked or left feedback on.
     reviewed_count: int = 0
+    # Sections of the students it was given to, for the section chips.
+    sections: list[str] = []
     # Number of students this assignment was given to — the result rows, not
     # the class size. A targeted assignment reports its target count.
     total_students: int = 0

@@ -77,7 +77,23 @@ def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
         submitted_count=submitted or 0,
         reviewed_count=reviewed or 0,
         total_students=total or 0,
+        sections=_sections_of(db, a.assignment_id),
     )
+
+
+def _sections_of(db: Session, assignment_id) -> list[str]:
+    """Sections of the students an assignment was given to, upper-cased."""
+    rows = (
+        db.query(func.upper(func.trim(StudentMaster.section)))
+        .join(AssignmentResult, AssignmentResult.student_id == StudentMaster.student_id)
+        .filter(
+            AssignmentResult.assignment_id == assignment_id,
+            func.coalesce(func.trim(StudentMaster.section), "") != "",
+        )
+        .distinct()
+        .all()
+    )
+    return sorted(s for (s,) in rows)
 
 
 def get_assignments(db: Session, class_id) -> List[AssignmentOut]:
