@@ -1,4 +1,6 @@
+import mimetypes
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
@@ -13,6 +15,44 @@ from app.schemas.assignment import (
 from app.services import assignment_service
 
 router = APIRouter(prefix="/assignments", tags=["assignments"])
+
+
+GENERIC_TYPES = {"", "application/octet-stream", "binary/octet-stream"}
+
+
+def _media_type(stored: Optional[str], name: str) -> str:
+    """
+    The type to serve a submission under.
+
+    The stored type is used when it says something. When it is missing or
+    the generic octet-stream, it is guessed from the file name: served as
+    octet-stream with nosniff, a PDF or photo cannot be shown in the tab at
+    all — the browser can only download it, as a file with no extension that
+    the teacher then cannot open.
+    """
+    stored = (stored or "").strip().lower()
+    if stored not in GENERIC_TYPES and "/" in stored:
+        return stored
+    guessed, _ = mimetypes.guess_type(name)
+    return guessed or "application/octet-stream"
+
+
+def _inline_disposition(name: str) -> str:
+    """
+    inline; filename="..." — with filename* for names that are not ASCII.
+
+    HTTP headers are latin-1. A student's file named in Telugu or Hindi, or
+    with a curly quote from a phone keyboard, put straight into filename=
+    fails to encode and the request ends in a 500 instead of the file. The
+    plain filename= gets an ASCII stand-in; filename* carries the real name
+    for every browser that reads it.
+
+    Quotes and line breaks are stripped: the name came from an upload, and a
+    crafted one could otherwise inject a second header.
+    """
+    clean = name.replace('"', "").replace("\r", "").replace("\n", "")
+    ascii_name = clean.encode("ascii", "ignore").decode().strip() or "submission"
+    return f'inline; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(clean, safe="")}'
 
 
 @router.get("", response_model=AssignmentListResponse)
@@ -91,13 +131,9 @@ def submission_file(
     name = row.submitted_file_name or f"submission-{student_id}"
     return Response(
         content=content,
-        media_type=row.submitted_file_type or "application/octet-stream",
+        media_type=_media_type(row.submitted_file_type, name),
         headers={
-            # The filename is quoted and stripped of quotes and newlines: it
-            # came from an upload, and a crafted name could otherwise inject
-            # a second header.
-            "Content-Disposition":
-                f'inline; filename="{name.replace(chr(34), "").replace(chr(10), "").replace(chr(13), "")}"',
+            "Content-Disposition": _inline_disposition(name),
             "X-Content-Type-Options": "nosniff",
         },
     )

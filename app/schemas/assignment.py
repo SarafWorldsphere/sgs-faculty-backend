@@ -12,6 +12,10 @@ class AssignmentOut(BaseModel):
     chapter_name: str | None = None
     due_date: date | None = None
     submitted_count: int = 0
+    # Submissions the teacher has marked or left feedback on.
+    reviewed_count: int = 0
+    # Sections of the students it was given to, for the section chips.
+    sections: list[str] = []
     # Number of students this assignment was given to — the result rows, not
     # the class size. A targeted assignment reports its target count.
     total_students: int = 0
@@ -21,6 +25,8 @@ class AssignmentStudentRow(BaseModel):
     student_id: int
     full_name: str | None = None
     roll_no: str | None = None
+    # Lets the submissions view filter by section for a teacher with several.
+    section: str | None = None
     status: str | None = None
     submitted_at: datetime | None = None
     # What they turned in. The file itself is fetched separately — this only

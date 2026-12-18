@@ -11,7 +11,7 @@ assignments by joining results on student_id rather than guessing from class_id.
 
 from datetime import datetime
 from typing import List
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from app.models.assignment import AssignmentMaster, AssignmentResult
@@ -23,7 +23,7 @@ from app.models.user import UserMaster
 from app.schemas.assignment import (
     AssignmentOut, AssignmentCreate, AssignmentStudentRow, AssignmentStudentsResponse,
 )
-from app.services import student_service, teacher_class_service
+from app.services import s3_service, student_service, teacher_class_service
 
 STATUS_ASSIGNED = "assigned"
 
@@ -46,22 +46,26 @@ def _chapter_name(db: Session, chapter_id) -> str | None:
     return c.chapter_name if c else None
 
 
-def _target_count(db: Session, assignment_id) -> int:
-    return (
-        db.query(AssignmentResult)
-        .filter(AssignmentResult.assignment_id == assignment_id)
-        .count()
-    )
-
-
 def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
-    submitted = (
-        db.query(AssignmentResult)
-        .filter(
-            AssignmentResult.assignment_id == a.assignment_id,
-            AssignmentResult.submitted_at.isnot(None),
+    # One aggregate rather than a query per number: the Assignments page lists
+    # every assignment of the class, and each count was its own round trip.
+    #
+    # Reviewed = a submission the teacher has marked or written feedback on.
+    # Counted among submissions only — marks on a row nobody submitted are not
+    # a review of anything.
+    submitted_flag = AssignmentResult.submitted_at.isnot(None)
+    reviewed_flag = submitted_flag & (
+        AssignmentResult.marks_obtained.isnot(None)
+        | (func.coalesce(func.trim(AssignmentResult.remark), "") != "")
+    )
+    total, submitted, reviewed = (
+        db.query(
+            func.count(AssignmentResult.assignment_result_id),
+            func.count(AssignmentResult.assignment_result_id).filter(submitted_flag),
+            func.count(AssignmentResult.assignment_result_id).filter(reviewed_flag),
         )
-        .count()
+        .filter(AssignmentResult.assignment_id == a.assignment_id)
+        .one()
     )
     return AssignmentOut(
         assignment_id=a.assignment_id,
@@ -70,9 +74,30 @@ def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
         chapter_id=a.chapter_id,
         chapter_name=_chapter_name(db, a.chapter_id),
         due_date=a.due_date,
-        submitted_count=submitted,
-        total_students=_target_count(db, a.assignment_id),
+        submitted_count=submitted or 0,
+        reviewed_count=reviewed or 0,
+        total_students=total or 0,
+        sections=_sections_of(db, a.assignment_id),
     )
+
+
+def _sections_of(db: Session, assignment_id) -> list[str]:
+    """Sections of the students an assignment was given to, upper-cased."""
+    rows = (
+        db.query(func.upper(func.trim(StudentMaster.section)))
+        .join(AssignmentResult, AssignmentResult.student_id == StudentMaster.student_id)
+        .filter(
+            AssignmentResult.assignment_id == assignment_id,
+            func.coalesce(func.trim(StudentMaster.section), "") != "",
+            # Only students on the roll, the same rule as Marks Entry and the
+            # Students page — a Deleted/Inactive student must not add a section.
+            StudentMaster.is_active.is_(True),
+            or_(StudentMaster.record_status == "Active", StudentMaster.record_status.is_(None)),
+        )
+        .distinct()
+        .all()
+    )
+    return sorted(s for (s,) in rows)
 
 
 def get_assignments(db: Session, class_id) -> List[AssignmentOut]:
@@ -200,6 +225,7 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
     students = [
         AssignmentStudentRow(
             student_id=s.student_id, full_name=s.full_name, roll_no=s.roll_no,
+            section=(s.section or "").strip() or None,
             status=r.status, submitted_at=r.submitted_at,
             submission_text=r.submission_text,
             submission_link=r.submission_link,
@@ -268,9 +294,26 @@ def get_submission_file(db: Session, class_id, assignment_id: int, student_id: i
         {"rid": row.assignment_result_id},
     ).scalar()
 
-    if content is None:
-        return (None, row)
-    return (bytes(content), row)
+    if content is not None:
+        return (bytes(content), row)
+
+    # The student dashboard now uploads to S3 and keeps only an s3:// link in
+    # submitted_file_s3_url (the blob stays NULL). Read through to_jsonb so a
+    # database that has not got that column yet answers NULL instead of erroring;
+    # the blob is NULL on this path, so the row is small.
+    s3_url = db.execute(
+        text("""
+            SELECT to_jsonb(r) ->> 'submitted_file_s3_url'
+              FROM public.sgs_assignment_results r
+             WHERE assignment_result_id = :rid
+        """),
+        {"rid": row.assignment_result_id},
+    ).scalar()
+    if s3_url:
+        data = s3_service.read_object(s3_url)
+        if data is not None:
+            return (data, row)
+    return (None, row)
 
 
 def save_submission_review(db: Session, class_id, assignment_id: int,

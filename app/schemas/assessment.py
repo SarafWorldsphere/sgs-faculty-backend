@@ -130,6 +130,9 @@ class AssessmentOut(BaseModel):
     exam_id:         Optional[int] = None
     exam_name:       Optional[str] = None
     absent_count:    int = 0
+    # Sections of the students who have a mark or Absent on it — a test can be
+    # given to one section on its own day. For the list's section chips.
+    sections:        List[str] = []
 
     model_config = {"from_attributes": True}
 

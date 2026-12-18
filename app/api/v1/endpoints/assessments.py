@@ -1,6 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -8,17 +9,43 @@ from app.api.deps import get_active_class_id, get_current_teacher
 from app.models.teacher import TeacherMaster
 from app.models.assessment import Assessment, AssessmentResult
 from app.models.exam import ExamMaster
+from app.models.student import StudentMaster
 from app.schemas.assessment import (
     AssessmentListResponse, AssessmentOut, AssessmentDetailOut, ResultOut,
     ExamListResponse, ExamOut, MarksEntryRequest, MarksUpdateRequest,
     MonthlyMarksResponse, StudentMarksRow,
 )
-from app.services import marks_service
+from app.services import marks_service, teacher_class_service
 
 router = APIRouter(prefix="/assessments", tags=["assessments"])
 
 
-def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
+def _sections_by_assessment(db: Session, assessments: list[Assessment]) -> dict:
+    """assessment_id -> sorted sections of its students, in one query."""
+    ids = [a.assessment_id for a in assessments]
+    if not ids:
+        return {}
+    rows = (
+        db.query(AssessmentResult.assessment_id, func.upper(func.trim(StudentMaster.section)))
+        .join(StudentMaster, StudentMaster.student_id == AssessmentResult.student_id)
+        .filter(
+            AssessmentResult.assessment_id.in_(ids),
+            func.coalesce(func.trim(StudentMaster.section), "") != "",
+            # Only students on the roll, the same rule as Marks Entry and the
+            # Students page — a Deleted/Inactive student must not add a section.
+            StudentMaster.is_active.is_(True),
+            or_(StudentMaster.record_status == "Active", StudentMaster.record_status.is_(None)),
+        )
+        .distinct()
+        .all()
+    )
+    out: dict = {}
+    for aid, sec in rows:
+        out.setdefault(aid, []).append(sec)
+    return {aid: sorted(secs) for aid, secs in out.items()}
+
+
+def _build_out(a: Assessment, exam_name: Optional[str] = None, sections: Optional[list] = None) -> AssessmentOut:
     results_with_marks = [r for r in a.results if not r.is_absent and r.marks_obtained is not None]
     avg = (
         round(sum(float(r.marks_obtained) for r in results_with_marks) / len(results_with_marks), 1)
@@ -39,6 +66,7 @@ def _build_out(a: Assessment, exam_name: Optional[str] = None) -> AssessmentOut:
         exam_id=a.exam_id,
         exam_name=exam_name,
         absent_count=sum(1 for r in a.results if r.is_absent),
+        sections=sections or [],
     )
 
 
@@ -80,8 +108,9 @@ def list_assessments(
     assessments = q.order_by(Assessment.assessment_date.desc()).all()
 
     names = _exam_names(db, assessments)
+    secs = _sections_by_assessment(db, assessments)
     return AssessmentListResponse(
-        assessments=[_build_out(a, names.get(a.exam_id)) for a in assessments],
+        assessments=[_build_out(a, names.get(a.exam_id), secs.get(a.assessment_id)) for a in assessments],
         total=len(assessments),
     )
 
@@ -133,10 +162,11 @@ def monthly_marks(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
     names = _exam_names(db, assessments)
+    secs = _sections_by_assessment(db, assessments)
     return MonthlyMarksResponse(
         subject=subject,
         month=month,
-        assessments=[_build_out(a, names.get(a.exam_id)) for a in assessments],
+        assessments=[_build_out(a, names.get(a.exam_id), secs.get(a.assessment_id)) for a in assessments],
         students=[StudentMarksRow(**row) for row in students],
     )
 
@@ -163,7 +193,7 @@ def enter_marks(
     except marks_service.RollError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
-    return _detail(db, assessment)
+    return _detail(db, assessment, teacher)
 
 
 @router.put("/{assessment_id}/marks", response_model=AssessmentDetailOut)
@@ -188,10 +218,10 @@ def correct_marks(
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
-    return _detail(db, assessment)
+    return _detail(db, assessment, teacher)
 
 
-def _detail(db: Session, a: Assessment) -> AssessmentDetailOut:
+def _detail(db: Session, a: Assessment, teacher: TeacherMaster) -> AssessmentDetailOut:
     """
     The whole class, not only the students already marked.
 
@@ -214,8 +244,12 @@ def _detail(db: Session, a: Assessment) -> AssessmentDetailOut:
     # Only when the assessment knows its class. An older row without class_id
     # has no roll to show, and listing the wrong class would be worse than
     # listing none.
+    #
+    # Narrowed to the teacher's own sections, like the Students page: a 6-B
+    # teacher was shown every 6-A student as "Not entered".
     if a.class_id:
-        for student_id, s in marks_service.roll_for(db, a.class_id).items():
+        sections = teacher_class_service.sections_for(db, teacher, a.class_id)
+        for student_id, s in marks_service.roll_for(db, a.class_id, sections).items():
             if student_id in marked:
                 continue
             results.append(
@@ -249,4 +283,4 @@ def get_assessment(
     if not a:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found")
 
-    return _detail(db, a)
+    return _detail(db, a, teacher)
