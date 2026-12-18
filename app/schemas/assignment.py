@@ -23,6 +23,8 @@ class AssignmentStudentRow(BaseModel):
     student_id: int
     full_name: str | None = None
     roll_no: str | None = None
+    # Lets the submissions view filter by section for a teacher with several.
+    section: str | None = None
     status: str | None = None
     submitted_at: datetime | None = None
     # What they turned in. The file itself is fetched separately — this only

@@ -7,6 +7,7 @@ browsable https URL — the bucket is private). Reads go through a short-lived
 presigned URL generated on demand.
 """
 
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -109,6 +110,19 @@ def presign_get(file_url: str) -> Optional[str]:
             ExpiresIn=PRESIGN_EXPIRY,
         )
     except ClientError:
+        return None
+
+
+def read_object(file_url: str) -> Optional[bytes]:
+    """The object's bytes, or None if it is missing or unreadable."""
+    if not file_url:
+        return None
+    bucket, key = parse_uri(file_url)
+    try:
+        return _client().get_object(Bucket=bucket, Key=key)["Body"].read()
+    except ClientError as e:
+        # Logged so a missing object and an IAM denial can be told apart.
+        logging.getLogger(__name__).warning("S3 read failed for %s: %s", file_url, e)
         return None
 
 

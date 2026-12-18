@@ -23,7 +23,7 @@ from app.models.user import UserMaster
 from app.schemas.assignment import (
     AssignmentOut, AssignmentCreate, AssignmentStudentRow, AssignmentStudentsResponse,
 )
-from app.services import student_service, teacher_class_service
+from app.services import s3_service, student_service, teacher_class_service
 
 STATUS_ASSIGNED = "assigned"
 
@@ -205,6 +205,7 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
     students = [
         AssignmentStudentRow(
             student_id=s.student_id, full_name=s.full_name, roll_no=s.roll_no,
+            section=(s.section or "").strip() or None,
             status=r.status, submitted_at=r.submitted_at,
             submission_text=r.submission_text,
             submission_link=r.submission_link,
@@ -273,9 +274,26 @@ def get_submission_file(db: Session, class_id, assignment_id: int, student_id: i
         {"rid": row.assignment_result_id},
     ).scalar()
 
-    if content is None:
-        return (None, row)
-    return (bytes(content), row)
+    if content is not None:
+        return (bytes(content), row)
+
+    # The student dashboard now uploads to S3 and keeps only an s3:// link in
+    # submitted_file_s3_url (the blob stays NULL). Read through to_jsonb so a
+    # database that has not got that column yet answers NULL instead of erroring;
+    # the blob is NULL on this path, so the row is small.
+    s3_url = db.execute(
+        text("""
+            SELECT to_jsonb(r) ->> 'submitted_file_s3_url'
+              FROM public.sgs_assignment_results r
+             WHERE assignment_result_id = :rid
+        """),
+        {"rid": row.assignment_result_id},
+    ).scalar()
+    if s3_url:
+        data = s3_service.read_object(s3_url)
+        if data is not None:
+            return (data, row)
+    return (None, row)
 
 
 def save_submission_review(db: Session, class_id, assignment_id: int,
