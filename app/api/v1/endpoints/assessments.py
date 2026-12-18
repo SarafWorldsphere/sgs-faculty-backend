@@ -13,7 +13,7 @@ from app.schemas.assessment import (
     ExamListResponse, ExamOut, MarksEntryRequest, MarksUpdateRequest,
     MonthlyMarksResponse, StudentMarksRow,
 )
-from app.services import marks_service
+from app.services import marks_service, teacher_class_service
 
 router = APIRouter(prefix="/assessments", tags=["assessments"])
 
@@ -163,7 +163,7 @@ def enter_marks(
     except marks_service.RollError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
-    return _detail(db, assessment)
+    return _detail(db, assessment, teacher)
 
 
 @router.put("/{assessment_id}/marks", response_model=AssessmentDetailOut)
@@ -188,10 +188,10 @@ def correct_marks(
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
-    return _detail(db, assessment)
+    return _detail(db, assessment, teacher)
 
 
-def _detail(db: Session, a: Assessment) -> AssessmentDetailOut:
+def _detail(db: Session, a: Assessment, teacher: TeacherMaster) -> AssessmentDetailOut:
     """
     The whole class, not only the students already marked.
 
@@ -214,8 +214,12 @@ def _detail(db: Session, a: Assessment) -> AssessmentDetailOut:
     # Only when the assessment knows its class. An older row without class_id
     # has no roll to show, and listing the wrong class would be worse than
     # listing none.
+    #
+    # Narrowed to the teacher's own sections, like the Students page: a 6-B
+    # teacher was shown every 6-A student as "Not entered".
     if a.class_id:
-        for student_id, s in marks_service.roll_for(db, a.class_id).items():
+        sections = teacher_class_service.sections_for(db, teacher, a.class_id)
+        for student_id, s in marks_service.roll_for(db, a.class_id, sections).items():
             if student_id in marked:
                 continue
             results.append(
@@ -249,4 +253,4 @@ def get_assessment(
     if not a:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assessment not found")
 
-    return _detail(db, a)
+    return _detail(db, a, teacher)
