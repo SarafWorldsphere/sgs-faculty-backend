@@ -58,11 +58,13 @@ def _to_out(db: Session, a: AssignmentMaster) -> AssignmentOut:
         AssignmentResult.marks_obtained.isnot(None)
         | (func.coalesce(func.trim(AssignmentResult.remark), "") != "")
     )
+    # Per student, not per row: the student app adds its own row on submit
+    # next to the one created on assign, so a row count shows one student twice.
     total, submitted, reviewed = (
         db.query(
-            func.count(AssignmentResult.assignment_result_id),
-            func.count(AssignmentResult.assignment_result_id).filter(submitted_flag),
-            func.count(AssignmentResult.assignment_result_id).filter(reviewed_flag),
+            func.count(func.distinct(AssignmentResult.student_id)),
+            func.count(func.distinct(AssignmentResult.student_id)).filter(submitted_flag),
+            func.count(func.distinct(AssignmentResult.student_id)).filter(reviewed_flag),
         )
         .filter(AssignmentResult.assignment_id == a.assignment_id)
         .one()
@@ -219,9 +221,13 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
         db.query(AssignmentResult, StudentMaster)
         .join(StudentMaster, StudentMaster.student_id == AssignmentResult.student_id)
         .filter(AssignmentResult.assignment_id == assignment_id)
-        .order_by(StudentMaster.roll_no)
+        .order_by(StudentMaster.roll_no, *_BEST_ROW_FIRST)
         .all()
     )
+    # A student can have two rows (see _BEST_ROW_FIRST); keep the first, the
+    # submitted one.
+    seen = set()
+    rows = [(r, s) for r, s in rows if not (s.student_id in seen or seen.add(s.student_id))]
     students = [
         AssignmentStudentRow(
             student_id=s.student_id, full_name=s.full_name, roll_no=s.roll_no,
@@ -246,6 +252,15 @@ def get_assignment_students(db: Session, class_id, assignment_id: int) -> Assign
     )
 
 
+# The student app does not update the row created on assign: it inserts a
+# second row for the same student when they submit (seen on prod, 18 Dec 2026).
+# Wherever one row per student is needed, take the submitted one, newest first.
+_BEST_ROW_FIRST = (
+    AssignmentResult.submitted_at.desc().nullslast(),
+    AssignmentResult.assignment_result_id.desc(),
+)
+
+
 def _submission_row(db: Session, class_id, assignment_id: int, student_id: int):
     """
     One student's submission, confirmed to belong to the class being viewed.
@@ -264,6 +279,7 @@ def _submission_row(db: Session, class_id, assignment_id: int, student_id: int):
             AssignmentResult.student_id == student_id,
             AssignmentMaster.class_id == class_id,
         )
+        .order_by(*_BEST_ROW_FIRST)
         .first()
     )
 
