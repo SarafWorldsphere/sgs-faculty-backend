@@ -21,6 +21,7 @@ from typing import List, Optional
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
+from app.models.class_master import ClassMaster
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.student import StudentMaster
 from app.models.teacher import TeacherMaster
@@ -55,9 +56,17 @@ def _student_labels(db: Session, student_ids) -> dict:
     if not ids:
         return {}
     rows = db.query(StudentMaster).filter(StudentMaster.student_id.in_(ids)).all()
+    # The class's own name. class_id is a row id, not a grade: on SGS 9th Grade
+    # is class 1, so formatting the id showed "1st Grade" on 9th class messages.
+    class_ids = {s.class_id for s in rows if s.class_id is not None}
+    names = {
+        c.class_id: c.class_name
+        for c in db.query(ClassMaster).filter(ClassMaster.class_id.in_(class_ids)).all()
+        if c.class_name
+    } if class_ids else {}
     out = {}
     for s in rows:
-        label = class_display_name(s.class_id) if s.class_id is not None else None
+        label = (names.get(s.class_id) or class_display_name(s.class_id)) if s.class_id is not None else None
         if label and s.section:
             label = f"{label} - {s.section}"
         out[s.student_id] = (s.full_name, label)
