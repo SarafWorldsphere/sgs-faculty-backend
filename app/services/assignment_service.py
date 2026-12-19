@@ -102,11 +102,19 @@ def _sections_of(db: Session, assignment_id) -> list[str]:
     return sorted(s for (s,) in rows)
 
 
-def get_assignments(db: Session, class_id) -> List[AssignmentOut]:
-    """All assignments for one class, with per-assignment counts.
+def get_assignments(db: Session, class_id, teacher: TeacherMaster | None = None) -> List[AssignmentOut]:
+    """The class's assignments this teacher should see, with per-assignment counts.
 
     The caller resolves class_id through get_active_class_id, so it is always a
-    class the teacher is assigned to.
+    class the teacher is assigned to. A class holds several sections and every
+    subject, so the class alone showed each teacher everyone's work: a Maths
+    teacher saw Social Science homework, and its overdue counts. Narrowed here:
+
+      subject teacher  their subjects, in the sections they teach them
+      class teacher    every subject, for their own section
+      either           anything they assigned themselves
+
+    A teacher with nothing recorded about what they teach keeps the old view.
     """
     if not class_id:
         return []
@@ -116,7 +124,18 @@ def get_assignments(db: Session, class_id) -> List[AssignmentOut]:
         .order_by(AssignmentMaster.due_date.asc().nullslast())
         .all()
     )
-    return [_to_out(db, a) for a in rows]
+    items = [_to_out(db, a) for a in rows]
+    if teacher is None:
+        return items
+
+    scope = teacher_class_service.assignment_scope(db, teacher, class_id)
+    if scope is None:
+        return items
+    own = _resolve_user_id(db, teacher)
+    return [
+        out for a, out in zip(rows, items)
+        if (own is not None and a.assigned_by == own) or scope.sees(out.subject, out.sections)
+    ]
 
 
 def _resolve_user_id(db: Session, teacher: TeacherMaster):
@@ -163,7 +182,18 @@ def create_assignment(
     db: Session, teacher: TeacherMaster, class_id, payload: AssignmentCreate
 ) -> AssignmentOut:
     """Create an assignment and record who it went to (Assign-work modal)."""
-    targets = _resolve_targets(db, class_id, payload.student_ids, teacher_class_service.sections_for(db, teacher, class_id))
+    own_sections = teacher_class_service.sections_for(db, teacher, class_id)
+    sections = own_sections
+    if payload.sections:
+        picked = sorted({s.strip().upper() for s in payload.sections if s and s.strip()})
+        if own_sections is not None:
+            strangers = [s for s in picked if s not in own_sections]
+            if strangers:
+                raise TargetError(f"Sections not in your class: {strangers}")
+        sections = picked or own_sections
+    targets = _resolve_targets(db, class_id, payload.student_ids, sections)
+    if not targets:
+        raise TargetError("No students on the roll for this class and section.")
     assigned_by = _resolve_user_id(db, teacher)
     now = datetime.utcnow()
 
