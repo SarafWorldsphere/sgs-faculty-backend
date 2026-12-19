@@ -77,6 +77,9 @@ class AssignmentCreate(BaseModel):
     # Who gets it. Omitted or empty = every student on the teacher's roll.
     # Each id is checked against the roll at create time.
     student_ids: list[int] | None = None
+    # With no student_ids: which of the teacher's sections get it, e.g. ["A"].
+    # Omitted = all of them. Sections the teacher does not take are refused.
+    sections: list[str] | None = None
 
     # The date picker also blocks past dates; this is the check that holds
     # when the request doesn't come from the picker.

@@ -57,15 +57,17 @@ def _inline_disposition(name: str) -> str:
 
 @router.get("", response_model=AssignmentListResponse)
 def list_assignments(
+    teacher: TeacherMaster = Depends(get_current_teacher),
     class_id: Optional[int] = Depends(get_active_class_id),
     db: Session = Depends(get_db),
 ):
-    """Assignments for the selected class, with target and submission counts.
+    """Assignments for the selected class that this teacher takes, with target
+    and submission counts.
 
     `class_id` defaults to the teacher's primary class and is refused if they
     are not assigned to it.
     """
-    items = assignment_service.get_assignments(db, class_id)
+    items = assignment_service.get_assignments(db, class_id, teacher)
     return AssignmentListResponse(assignments=items, total=len(items))
 
 

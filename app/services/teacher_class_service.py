@@ -73,6 +73,74 @@ def sections_for(db: Session, teacher: TeacherMaster, class_id) -> list[str] | N
     return sorted(sections) or None
 
 
+def _norm(value) -> str:
+    return (value or "").strip().upper()
+
+
+class AssignmentScope:
+    """
+    What a teacher takes in one class, for deciding which of the class's
+    assignments they see.
+
+      by_subject       subject name (upper-cased) → the sections they teach it in
+      class_teacher    the sections they are class teacher of
+
+    A subject teacher sees work in their subject for their sections; a class
+    teacher also sees every subject for their own section.
+    """
+
+    def __init__(self, by_subject: dict[str, set[str]], class_teacher: set[str]):
+        self.by_subject = by_subject
+        self.class_teacher = class_teacher
+
+    def sees(self, subject_name, sections) -> bool:
+        subject = _norm(subject_name)
+        secs = {_norm(s) for s in (sections or []) if _norm(s)}
+        taught = self.by_subject.get(subject, set()) if subject else set()
+
+        if not secs:
+            # No section known (nobody on the roll got it): judge by subject alone,
+            # or by being a class teacher anywhere in this class.
+            return bool(taught) or bool(self.class_teacher)
+        if secs & self.class_teacher:
+            return True
+        return bool(secs & taught)
+
+
+def assignment_scope(db: Session, teacher: TeacherMaster, class_id) -> AssignmentScope | None:
+    """
+    This teacher's subjects and class-teacher sections in `class_id`, or None
+    when nothing is recorded about what they teach — then the list is not
+    narrowed, the behaviour before this existed.
+
+    The primary assignment on sgs_teacher_master counts as well: its subject in
+    section_1/section_2. It says nothing about class teachership, which only the
+    map records.
+    """
+    if not class_id:
+        return None
+    by_subject: dict[str, set[str]] = {}
+    class_teacher: set[str] = set()
+
+    for row in assigned_rows(db, teacher):
+        if row.class_id != class_id:
+            continue
+        section = _norm(row.section)
+        if row.is_class_teacher and section:
+            class_teacher.add(section)
+        if row.subject_name and section:
+            by_subject.setdefault(_norm(row.subject_name), set()).add(section)
+
+    if teacher.class_id == class_id and teacher.subject_name:
+        primary = {_norm(s) for s in (teacher.section_1, teacher.section_2) if _norm(s)}
+        if primary:
+            by_subject.setdefault(_norm(teacher.subject_name), set()).update(primary)
+
+    if not by_subject and not class_teacher:
+        return None
+    return AssignmentScope(by_subject, class_teacher)
+
+
 def allowed_class_ids(db: Session, teacher: TeacherMaster) -> set[int]:
     """
     Every class this teacher may read. The primary assignment counts even when
