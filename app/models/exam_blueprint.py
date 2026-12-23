@@ -35,10 +35,14 @@ class ExamBlueprint(Base):
     exam_type         = Column(String, nullable=True)
     # ["PT-1", "PT-2", …] for types that come numbered; null otherwise.
     numbered          = Column(JSONB, nullable=True)
+    # Classes this format applies to; NULL = every class (sql/0020).
+    class_ids         = Column(JSONB, nullable=True)
     display_seq       = Column(Integer, nullable=False, default=0)
     is_active         = Column(Boolean, nullable=False, default=True)
     created_datetime  = Column(DateTime(timezone=True), nullable=True)
     modified_datetime = Column(DateTime(timezone=True), nullable=True)
+    created_by        = Column(String, nullable=True)
+    modified_by       = Column(String, nullable=True)
     record_status     = Column(String, nullable=True)
     version_no        = Column(Integer, nullable=True)
 

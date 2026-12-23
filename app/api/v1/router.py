@@ -6,7 +6,7 @@ from app.api.v1.endpoints import (
     virtual_slate, analytics, translate, speech, content_search,
     subjects, assignments, notices, questions,
     classes, chapter_files, assignment_files, parent_notifications,
-    timetable, conversations, exam_blueprints,
+    timetable, conversations, exam_blueprints, school_features,
 )
 
 api_router = APIRouter()
@@ -36,3 +36,5 @@ api_router.include_router(assignment_files.router)
 api_router.include_router(parent_notifications.router)
 api_router.include_router(timetable.router)
 api_router.include_router(conversations.router)
+
+api_router.include_router(school_features.router)

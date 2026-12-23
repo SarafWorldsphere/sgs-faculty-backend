@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from saraswati_tenant import current_school
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -127,3 +128,108 @@ def get_active_class_id(
             detail="You are not assigned to this class",
         )
     return class_id
+
+
+# ── Principal Admin ──────────────────────────────────────────────────────────
+
+PRINCIPAL_ADMIN_ROLE = "principal admin"
+
+
+class PrincipalAdmin:
+    """Who is calling from the Principal Admin app. Not a teacher.
+
+    Carries email_id and full_name because the AI service bills every call to
+    an email; the AI helpers read those two from whoever they are given.
+    """
+
+    teacher_id = None
+    role = "Principal Admin"
+    subject_name = None
+    class_id = None
+    section_1 = None
+
+    def __init__(self, user_id: int, full_name: Optional[str], email_id: Optional[str] = None):
+        self.user_id = user_id
+        self.full_name = full_name
+        self.email_id = email_id
+
+
+def get_current_principal_admin(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> PrincipalAdmin:
+    """Verify a token minted by the Principal Admin app for this backend.
+
+    The Principal Admin app's server signs a short-lived token with this
+    backend's SECRET_KEY, carrying user_id, role and tenant_id. The role in the
+    token is not trusted on its own: the user must still exist in this school's
+    users_masters, be active, and have the stored role 'principal admin'. So a
+    token for a user who was demoted or switched off stops working at once.
+    """
+    payload = decode_token(credentials.credentials)
+    if payload is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    _require_this_school(payload)
+
+    if str(payload.get("role") or "").strip().lower() != PRINCIPAL_ADMIN_ROLE:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Principal Admin only")
+
+    try:
+        user_id = int(payload.get("user_id") or payload.get("sub"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token missing user_id")
+
+    # role is a text column on saas users_masters that the model does not map.
+    row = db.execute(
+        text(
+            "SELECT user_id, full_name, email_id FROM users_masters "
+            "WHERE user_id = :uid AND COALESCE(is_active, true) "
+            "AND LOWER(TRIM(COALESCE(role::text, ''))) = :role"
+        ),
+        {"uid": user_id, "role": PRINCIPAL_ADMIN_ROLE},
+    ).first()
+    db.rollback()  # leave the session idle, as get_current_teacher does
+
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a Principal Admin of this school")
+
+    return PrincipalAdmin(user_id=row.user_id, full_name=row.full_name, email_id=row.email_id)
+
+
+# ── Per-school feature switches ──────────────────────────────────────────────
+
+# Features this backend switches per school, and their default when the school
+# has no platform.tenant_features row. Read straight from the table: the tenant
+# kit's catalog drops keys it does not list, and adding one there means a kit
+# release for every service.
+FEATURE_DEFAULTS = {
+    "faculty_auto_test": True,
+}
+
+
+def school_feature_enabled(db: Session, feature_key: str) -> bool:
+    default = FEATURE_DEFAULTS.get(feature_key, True)
+    row = db.execute(
+        text(
+            "SELECT enabled FROM platform.tenant_features "
+            "WHERE tenant_id = CAST(:tid AS uuid) AND feature_key = :key"
+        ),
+        {"tid": current_school().tenant_id, "key": feature_key},
+    ).first()
+    return default if row is None else bool(row.enabled)
+
+
+def require_faculty_auto_test(
+    teacher: TeacherMaster = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+) -> TeacherMaster:
+    """Teacher endpoints of Auto Test refuse when the school switched it off."""
+    enabled = school_feature_enabled(db, "faculty_auto_test")
+    db.rollback()
+    if not enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Auto Test is not enabled for teachers at this school.",
+        )
+    return teacher

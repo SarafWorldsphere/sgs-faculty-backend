@@ -24,7 +24,8 @@ class TeacherQuestionPaper(Base):
     teacher_id    = Column(
         String,
         ForeignKey("teacher_master.teacher_id", ondelete="CASCADE"),
-        nullable=False,
+        # NULL for a paper the Principal Admin made (sql/0020).
+        nullable=True,
         index=True,
     )
     chapter_id    = Column(BigInteger, nullable=True)
@@ -35,6 +36,10 @@ class TeacherQuestionPaper(Base):
     question_type = Column(String(30), nullable=True)   # MCQ / True/False / Short Answer / NULL = mixed
     paper_text    = Column(Text, nullable=True)
     questions     = Column(JSONB, nullable=True)
+    # The blueprint the paper was generated with, copied at save (sql/0020).
+    blueprint_snapshot = Column(JSONB, nullable=True)
+    # users_masters.user_id of a Principal Admin who made the paper (sql/0020).
+    created_by_user_id = Column(BigInteger, nullable=True, index=True)
     created_at    = Column(DateTime, nullable=True)
 
     # Audit columns, same set as every other sgs_ table. record_status drives
