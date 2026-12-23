@@ -138,8 +138,8 @@ PRINCIPAL_ADMIN_ROLE = "principal admin"
 class PrincipalAdmin:
     """Who is calling from the Principal Admin app. Not a teacher.
 
-    Carries email_id and full_name because the AI service bills every call to
-    an email; the AI helpers read those two from whoever they are given.
+    Carries email_id, mobile_no and full_name because the AI service logs every
+    call against the email, or the phone when there is no email.
     """
 
     teacher_id = None
@@ -148,10 +148,17 @@ class PrincipalAdmin:
     class_id = None
     section_1 = None
 
-    def __init__(self, user_id: int, full_name: Optional[str], email_id: Optional[str] = None):
+    def __init__(
+        self,
+        user_id: int,
+        full_name: Optional[str],
+        email_id: Optional[str] = None,
+        mobile_no: Optional[str] = None,
+    ):
         self.user_id = user_id
         self.full_name = full_name
         self.email_id = email_id
+        self.mobile_no = mobile_no
 
 
 def get_current_principal_admin(
@@ -183,7 +190,7 @@ def get_current_principal_admin(
     # role is a text column on saas users_masters that the model does not map.
     row = db.execute(
         text(
-            "SELECT user_id, full_name, email_id FROM users_masters "
+            "SELECT user_id, full_name, email_id, mobile_no FROM users_masters "
             "WHERE user_id = :uid AND COALESCE(is_active, true) "
             "AND LOWER(TRIM(COALESCE(role::text, ''))) = :role"
         ),
@@ -194,7 +201,10 @@ def get_current_principal_admin(
     if row is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a Principal Admin of this school")
 
-    return PrincipalAdmin(user_id=row.user_id, full_name=row.full_name, email_id=row.email_id)
+    return PrincipalAdmin(
+        user_id=row.user_id, full_name=row.full_name,
+        email_id=row.email_id, mobile_no=row.mobile_no,
+    )
 
 
 # ── Per-school feature switches ──────────────────────────────────────────────
