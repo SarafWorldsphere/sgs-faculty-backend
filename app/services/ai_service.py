@@ -73,22 +73,6 @@ def _client_name() -> str:
     return name or settings.AI_CLIENT_NAME
 
 
-def _principal_admin_usage_email(admin) -> str:
-    """
-    Stand-in address for a Principal Admin with no email on their row.
-
-    Principal Admins often sign in by phone only, and their email is unique per
-    school, so it can't simply be copied from the same person's Admin row. The
-    AI service only uses user_email to log token usage, so an address that
-    names the user and school keeps that usage traceable.
-    """
-    try:
-        slug = current_school().slug
-    except Exception:
-        slug = "school"
-    return f"principal-admin-{admin.user_id}@{slug}.swais.in"
-
-
 def _caller(teacher) -> dict:
     """
     The two fields every /api/faculty/* endpoint expects.
@@ -97,16 +81,19 @@ def _caller(teacher) -> dict:
     usage is billed against, so a teacher with no email on their record would
     be rejected with a 422 that says nothing useful. Fail here instead.
     """
+    # Email if the record has one, otherwise the phone number: a user who signs
+    # in by phone only must still be able to use AI. The AI service only logs
+    # usage against this value, so a phone number works there as well.
     email = (teacher.email_id or "").strip()
-    if not email and getattr(teacher, "role", None) == "Principal Admin":
-        email = _principal_admin_usage_email(teacher)
-    if not email:
+    phone = str(getattr(teacher, "mobile_no", None) or getattr(teacher, "phone", None) or "").strip()
+    user_id = email or phone
+    if not user_id:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "This teacher record has no email address, and the AI service "
-            "requires one. Add an email to the teacher before using AI features.",
+            "This account has no email address or phone number, and the AI "
+            "service requires one. Add either before using AI features.",
         )
-    return {"user_email": email, "client_name": _client_name()}
+    return {"user_email": user_id, "client_name": _client_name()}
 
 
 def _ai_error(e: Exception):
