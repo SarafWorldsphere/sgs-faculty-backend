@@ -73,6 +73,22 @@ def _client_name() -> str:
     return name or settings.AI_CLIENT_NAME
 
 
+def _principal_admin_usage_email(admin) -> str:
+    """
+    Stand-in address for a Principal Admin with no email on their row.
+
+    Principal Admins often sign in by phone only, and their email is unique per
+    school, so it can't simply be copied from the same person's Admin row. The
+    AI service only uses user_email to log token usage, so an address that
+    names the user and school keeps that usage traceable.
+    """
+    try:
+        slug = current_school().slug
+    except Exception:
+        slug = "school"
+    return f"principal-admin-{admin.user_id}@{slug}.swais.in"
+
+
 def _caller(teacher) -> dict:
     """
     The two fields every /api/faculty/* endpoint expects.
@@ -82,6 +98,8 @@ def _caller(teacher) -> dict:
     be rejected with a 422 that says nothing useful. Fail here instead.
     """
     email = (teacher.email_id or "").strip()
+    if not email and getattr(teacher, "role", None) == "Principal Admin":
+        email = _principal_admin_usage_email(teacher)
     if not email:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
