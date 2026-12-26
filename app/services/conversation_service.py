@@ -5,12 +5,13 @@ A parent starts a conversation about their child and addresses it to one
 teacher. This module lets that teacher read the thread and reply into it, using
 the same two tables the parent module writes.
 
-Scoping is on recipient_user_id, which is a users_masters.user_id. A teacher's
-own id lives in teacher_master, and the two number different things, so every
-request bridges through teacher_subjects.user_id_for() — the same email bridge
-the chapters scoping already uses.
+Scoping is by name and class. The kit's support_tickets stores the teacher the
+parent picked only as recipient_name, so a conversation belongs to a teacher
+when that name is theirs AND the child is in one of their classes. The class
+check is what stops two teachers who share a name from reading each other's
+messages.
 
-A teacher with no resolvable user id sees an empty inbox rather than everyone's
+A teacher with no name or no classes sees an empty inbox rather than everyone's
 conversations. That is deliberate: these are messages about a named child, and
 showing them to the wrong teacher is worse than showing them to nobody.
 """
@@ -18,6 +19,7 @@ showing them to the wrong teacher is worse than showing them to nobody.
 from datetime import datetime
 from typing import List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.class_master import ClassMaster
@@ -30,8 +32,7 @@ from app.schemas.conversation import (
     ConversationMessageOut,
     ConversationSummary,
 )
-from app.services.teacher_class_service import class_display_name
-from app.services.teacher_subjects import user_id_for
+from app.services.teacher_class_service import allowed_class_ids, class_display_name
 
 PARENT = "PARENT"
 TEACHER = "TEACHER"
@@ -85,10 +86,15 @@ def _student_labels(db: Session, student_ids) -> dict:
 
 def _for_teacher(db: Session, teacher: TeacherMaster):
     """Base query: conversations addressed to this teacher. None if unresolvable."""
-    user_id = user_id_for(db, teacher)
-    if user_id is None:
+    name = (teacher.full_name or "").strip().lower()
+    class_ids = allowed_class_ids(db, teacher)
+    if not name or not class_ids:
         return None
-    return db.query(Conversation).filter(Conversation.recipient_user_id == user_id)
+    own_students = db.query(StudentMaster.student_id).filter(StudentMaster.class_id.in_(class_ids))
+    return db.query(Conversation).filter(
+        func.lower(func.trim(Conversation.recipient_name)) == name,
+        Conversation.student_id.in_(own_students),
+    )
 
 
 def list_for_teacher(db: Session, teacher: TeacherMaster) -> ConversationListResponse:

@@ -1,8 +1,11 @@
 """
 Conversation + ConversationMessage — the parent-teacher Communication Centre.
 
-These map to sgs_support_tickets and sgs_ticket_messages, which the parent
-module repurposed: a ticket is a conversation about one child, its messages are
+These map to support_tickets and ticket_messages, the shared tenant-kit tables
+the SaaS parent module writes (this file used to name the SGS tables,
+sgs_support_tickets / sgs_ticket_messages, which do not exist in a SaaS
+database, so every SaaS teacher's Messages page failed). The parent module
+repurposed them: a ticket is a conversation about one child, its messages are
 the thread. The ticket vocabulary (ticket_number, category, priority) is left
 alone — priority is written as 'MEDIUM' and never read — because renaming live
 columns buys nothing.
@@ -11,10 +14,10 @@ Declared here rather than imported from the parent module because the two
 services are deployed separately and share only the database. Only the columns
 faculty actually reads are declared; the parent module owns the rest.
 
-recipient_user_id is the teacher the parent wrote to, as a users_masters
-user_id — *not* a teacher_master.teacher_id. The two number different things,
-so the bridge in teacher_subjects.user_id_for() is what connects a signed-in
-teacher to their conversations.
+The kit's support_tickets has no recipient_user_id column, so the teacher is
+found by recipient_name (the name the parent picked) plus the child being in
+one of the teacher's classes; see conversation_service._for_teacher. tenant_id
+is not declared: the database stamps it from app.tenant_id on insert.
 """
 
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, String, Text
@@ -23,7 +26,7 @@ from app.db.session import Base
 
 
 class Conversation(Base):
-    __tablename__ = "sgs_support_tickets"
+    __tablename__ = "support_tickets"
 
     ticket_id         = Column(Integer,     primary_key=True)
     ticket_number     = Column(String,      nullable=True)
@@ -33,13 +36,12 @@ class Conversation(Base):
     category          = Column(String,      nullable=True)
     status            = Column(String,      nullable=True, default="OPEN")
     recipient_name    = Column(String,      nullable=True)
-    recipient_user_id = Column(BigInteger,  nullable=True, index=True)
     created_at        = Column(DateTime,    nullable=True)
     updated_at        = Column(DateTime,    nullable=True)
 
 
 class ConversationMessage(Base):
-    __tablename__ = "sgs_ticket_messages"
+    __tablename__ = "ticket_messages"
 
     message_id  = Column(Integer,  primary_key=True)
     ticket_id   = Column(Integer,  nullable=True, index=True)
